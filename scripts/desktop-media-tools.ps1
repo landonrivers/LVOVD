@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param([string]$Destination, [switch]$IncludeSources)
 $ErrorActionPreference = 'Stop'
+$elapsed = [Diagnostics.Stopwatch]::StartNew()
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $cache = "$root/outputs/portable-inputs"
 $recipe = "$root/distribution/media-tools"
@@ -79,4 +80,7 @@ if ($IncludeSources) {
     Copy-Item -LiteralPath "$registry/LICENSE.txt" -Destination "$notices/vcpkg-LICENSE.txt"
     Copy-Item -LiteralPath $PSCommandPath -Destination $sources
     $version | Set-Content -Encoding utf8 "$notices/FFmpeg-build.txt"
+}
+if ($env:GITHUB_STEP_SUMMARY) {
+    "Media tool preparation: $([int]$elapsed.Elapsed.TotalSeconds) seconds" >> $env:GITHUB_STEP_SUMMARY
 }

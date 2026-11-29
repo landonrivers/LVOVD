@@ -1,0 +1,27 @@
+name: Requested Windows ZIP
+on:
+  pull_request:
+    branches: [staging/v3-desktop]
+    types: [labeled]
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.event.label.name == 'build-windows-zip'
+    concurrency:
+      group: requested-zip-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    runs-on: windows-latest
+    timeout-minutes: 70
+    steps:
+      - name: Require repository write access for the request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          permission=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$GITHUB_ACTOR/permission" --jq .permission)
+          case "$permission" in admin|write|maintain) ;; *) exit 1 ;; esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-zip
