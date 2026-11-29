@@ -175,6 +175,7 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await page.locator('#dl-end').fill('');
   await expect(page.locator('#download-start')).toBeDisabled();
   await expect(edit).toBeEnabled();
+  await expect(edit).toHaveCSS('background-color', 'rgb(129, 45, 53)');
   await page.evaluate(() => {
     fixture.edits = [];
     window.LVOVDLocalWorkspace = { openDownloadSource(previewId, options) {

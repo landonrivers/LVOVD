@@ -38,7 +38,7 @@ Save and Save All capture validated output leases before opening a native destin
 
 Local Media sits below Download on the main **Download & Edit** screen. The files and conversion controls, aspect-ratio-preserving player, timeline, processing controls and results scroll together. Preview Result starts playback when opened. Closing it stops playback. Edit Source selects the result's original file and returns focus to the editor with that file's draft.
 
-The timeline and trim controls use light tan surfaces with dark text, leaf-green retained ranges, hatched cuts and a berry-red playhead.
+The timeline and trim controls use light tan surfaces with dark text, leaf-green retained ranges, hatched cuts and a berry-red playhead. Scrolling over the timeline moves the page. Use Zoom In, Zoom Out, or Full Timeline to change the view.
 
 Save All reports the number saved, the chosen folder and each file's outcome, including collision-adjusted names. Open Folder uses a session receipt issued by Rust for that save. Cancelling a later picker or failing to save any more files keeps the last successful destination available. After a partial save, a file's own Save action can retry just that file. Automatic saving to a remembered destination and the persistent export catalog remain part of 8D.
 

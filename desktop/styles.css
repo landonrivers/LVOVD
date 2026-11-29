@@ -106,13 +106,14 @@ main > section:last-of-type, .desktop-local { padding-bottom: 24px; }
 .download-view input::placeholder { color: #716352; }
 input[type=checkbox], input[type=radio], .processing-rate-choice input { accent-color: var(--berry); }
 .button { min-height: 32px; border-radius: 3px; }
-#download-preview-button, #download-start, #media-choose-button { color: #fff9e9; }
-#download-preview-button { min-height: 36px; background: var(--berry); }
-#download-preview-button:enabled:hover { background: #64212a; }
+#download-preview-button, #download-edit-source, #download-start, #media-choose-button { color: #fff9e9; }
+#download-preview-button { min-height: 36px; }
+#download-preview-button, #download-edit-source { background: var(--berry); }
+:is(#download-preview-button, #download-edit-source):enabled:hover { background: #64212a; }
 #download-start, #media-choose-button { background: var(--leaf); }
 #download-start:enabled:hover, #media-choose-button:enabled:hover { background: #243a28; }
 .download-view button:disabled { cursor: default; }
-:is(#download-preview-button, #download-start):disabled { background: #dfd1b1; color: #655945; opacity: 1; }
+:is(#download-preview-button, #download-edit-source, #download-start):disabled { background: #dfd1b1; color: #655945; opacity: 1; }
 .text-button { min-height: 26px; color: var(--berry); font-size: 12px; }
 .text-button:enabled:hover { text-decoration: underline; }
 .download-destination, .download-job-actions, #runtime { flex-wrap: wrap; }
@@ -129,9 +130,6 @@ input[type=checkbox], input[type=radio], .processing-rate-choice input { accent-
 .download-delivery { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .download-delivery #download-filename { min-width: 0; flex: 1 1 12em; margin: 0; }
 #download-start { min-width: 136px; }
-#download-edit-source { color: var(--leaf); border: 1px solid var(--leaf); background: var(--sheet); }
-#download-edit-source:enabled:hover { background: var(--wash); }
-#download-edit-source:disabled { color: var(--muted); border-color: var(--rule); }
 #download-edit-note { margin: 4px 0 0; color: var(--muted); }
 #download-edit-note:empty { display: none; }
 #download-options { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; margin: 8px 0; }
