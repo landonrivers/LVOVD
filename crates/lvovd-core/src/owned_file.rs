@@ -3,7 +3,7 @@
 use crate::{AppError, Result};
 use std::{fs::File, path::Path, time::SystemTime};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Seal {
     identity: (u64, u64),
     length: u64,

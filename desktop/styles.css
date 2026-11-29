@@ -83,6 +83,9 @@ main > section:last-of-type, .desktop-local { padding-bottom: 24px; }
 #desktop-history-list > li { background: var(--field); }
 #desktop-history-list summary { width: fit-content; color: var(--berry); cursor: pointer; }
 #desktop-history-list details li { padding: 0; border: 0; background: transparent; overflow-wrap: anywhere; }
+#desktop-history-list .history-file { margin: 5px 0; }
+.history-file > .status:empty { display: none; }
+.history-file > span.status { display: block; }
 .download-view h3 { margin: 0; font-size: 15px; }
 .help, .status { color: var(--muted); }
 .status.error, .field-error { color: #8a2634; }

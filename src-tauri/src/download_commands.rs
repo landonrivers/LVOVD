@@ -316,25 +316,32 @@ pub(crate) struct ExportRequest {
     job_id: Uuid,
     #[serde(default)]
     index: usize,
+    #[serde(default)]
+    history: bool,
 }
 #[tauri::command]
 pub(crate) async fn open_download(
     state: State<'_, AppState>,
     request: ExportRequest,
 ) -> Result<()> {
-    export_action(&state, request.job_id, request.index, false).await
+    export_action(&state, request, false).await
 }
 #[tauri::command]
 pub(crate) async fn reveal_download(
     state: State<'_, AppState>,
     request: ExportRequest,
 ) -> Result<()> {
-    export_action(&state, request.job_id, request.index, true).await
+    export_action(&state, request, true).await
 }
-async fn export_action(state: &AppState, job: Uuid, index: usize, reveal: bool) -> Result<()> {
+async fn export_action(state: &AppState, request: ExportRequest, reveal: bool) -> Result<()> {
     let owner = state.downloads.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        crate::export_actions::show(&owner.exported_file(job, index)?, reveal)
+        let path = if request.history {
+            owner.history_export(request.job_id, request.index)?
+        } else {
+            owner.exported_file(request.job_id, request.index)?
+        };
+        crate::export_actions::show(&path, reveal)
     })
     .await
     .map_err(|_| AppError::new("EXPORT_OPEN", "Could not open the saved file."))?

@@ -17,6 +17,41 @@
   const historyRows = new Map(), dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   let historyLimit = 20, historyRequest = 0;
 
+  function historyFile(list, record, index, name) {
+    const file = child(list, 'li');
+    file.className = 'history-file';
+    child(file, 'span').textContent = name;
+    if (!record.accessibleFiles.includes(index)) {
+      const note = child(file, 'span');
+      note.className = 'status';
+      note.textContent = 'Location not recorded';
+      return;
+    }
+    const actions = child(file, 'div'), status = child(file, 'p');
+    actions.className = 'download-job-actions';
+    actions.setAttribute('role', 'group');
+    actions.setAttribute('aria-label', name);
+    status.setAttribute('role', 'status');
+    status.className = 'status error';
+    for (const [label, command] of [['Open File', 'open_download'], ['Show in Folder', 'reveal_download']]) {
+      const button = child(actions, 'button');
+      button.type = 'button';
+      button.className = 'text-button';
+      button.textContent = label;
+      button.onclick = async () => {
+        for (const action of actions.children) action.disabled = true;
+        status.textContent = '';
+        try {
+          await native.call(command, { request: { jobId: record.id, index, history: true } });
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          for (const action of actions.children) action.disabled = false;
+        }
+      };
+    }
+  }
+
   async function refreshHistory() {
     const request = ++historyRequest;
     historyMore.disabled = historyRetry.disabled = true;
@@ -37,7 +72,7 @@
           const stamp = Number.isFinite(saved.valueOf()) ? dateFormat.format(saved) : 'Date unavailable';
           summary.textContent = record.filenames.length === 1 ? stamp + ' · 1 file' : stamp + ' · ' + record.filenames.length + ' files';
           const files = child(summary.parentElement, 'ul');
-          for (const name of record.filenames) child(files, 'li').textContent = name;
+          for (const [index, name] of record.filenames.entries()) historyFile(files, record, index, name);
         }
         if (historyList.children[index] !== row) historyList.insertBefore(row, historyList.children[index] || null);
       }

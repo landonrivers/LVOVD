@@ -19,6 +19,39 @@ pub(super) struct PreparedFile {
     pub seal: Seal,
     pub suffix: String,
 }
+fn audio_extension(suffix: &str) -> bool {
+    matches!(
+        suffix,
+        "m4a"
+            | "mp4"
+            | "webm"
+            | "mka"
+            | "mkv"
+            | "aac"
+            | "flac"
+            | "opus"
+            | "ogg"
+            | "oga"
+            | "wav"
+            | "mp3"
+            | "aiff"
+            | "alac"
+            | "ac3"
+            | "weba"
+            | "m4b"
+            | "ts"
+    )
+}
+
+pub(super) fn history_export_name(name: &str) -> bool {
+    !name.contains([':', '/', '\\'])
+        && !name.chars().any(char::is_control)
+        && name.rsplit_once('.').is_some_and(|(_, suffix)| {
+            audio_extension(suffix)
+                || matches!(suffix, "jpg" | "srt")
+                || name.ends_with(".info.json")
+        })
+}
 fn invalid() -> AppError {
     AppError::new(
         "DOWNLOAD_OUTPUT",
@@ -83,27 +116,7 @@ pub(super) async fn collect(
         } else {
             let accepted = match options.content {
                 Content::Av | Content::Video => suffix == "mp4",
-                Content::Audio => matches!(
-                    suffix,
-                    "m4a"
-                        | "mp4"
-                        | "webm"
-                        | "mka"
-                        | "mkv"
-                        | "aac"
-                        | "flac"
-                        | "opus"
-                        | "ogg"
-                        | "oga"
-                        | "wav"
-                        | "mp3"
-                        | "aiff"
-                        | "alac"
-                        | "ac3"
-                        | "weba"
-                        | "m4b"
-                        | "ts"
-                ),
+                Content::Audio => audio_extension(suffix),
                 Content::Extras => false,
             };
             if !accepted || media.is_some() {

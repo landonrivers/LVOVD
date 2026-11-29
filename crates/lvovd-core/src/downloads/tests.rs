@@ -108,9 +108,6 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
     assert_eq!(video.path, first.path().join("Fixture.mp4"));
     assert!(video.seal.open(&video.path).is_ok());
     assert!(owner.saved_video(job_id, 1).is_err());
-    std::fs::rename(&video.path, first.path().join("moved.mp4")).unwrap();
-    std::fs::write(&video.path, b"replacement").unwrap();
-    assert!(video.seal.open(&video.path).is_err());
     assert_eq!(
         snapshot.jobs[0].saved_files[0].folder,
         first.path().display().to_string()
@@ -133,6 +130,25 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         serde_json::json!(["Fixture.mp4", "Fixture (1).info.json"])
     );
     assert!(history.to_string().find("example.invalid").is_none());
+    assert_eq!(record["accessibleFiles"], serde_json::json!([0, 1]));
+    assert!(record.get("exports").is_none());
+    assert_eq!(restarted.history_export(job_id, 0).unwrap(), video.path);
+    assert_eq!(
+        restarted.history_export(job_id, 1).unwrap(),
+        second.path().join("Fixture (1).info.json")
+    );
+    assert!(restarted.history_export(job_id, 2).is_err());
+    std::fs::rename(&video.path, first.path().join("moved.mp4")).unwrap();
+    assert_eq!(
+        restarted.history_export(job_id, 0).unwrap_err().code,
+        "EXPORT_CHANGED"
+    );
+    std::fs::write(&video.path, b"replacement").unwrap();
+    assert!(video.seal.open(&video.path).is_err());
+    assert_eq!(
+        restarted.history_export(job_id, 0).unwrap_err().code,
+        "EXPORT_CHANGED"
+    );
 }
 
 #[tokio::test]

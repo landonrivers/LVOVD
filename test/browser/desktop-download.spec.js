@@ -67,7 +67,7 @@ test('Download keeps the latest preview and job revision across navigation', asy
       if (name === 'download_destination') return choices;
       if (name === 'list_history') return { records: [
         ...(fixture.completed || []),
-        {id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4']}
+        {id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4','legacy.mp4'], accessibleFiles:[0]}
       ], hasMore: false };
       if (name === 'choose_download_destination') return { id: 'second', path: '/second' };
       if (name === 'subscribe_downloads') {
@@ -87,6 +87,8 @@ test('Download keeps the latest preview and job revision across navigation', asy
       if (name === 'start_download') return new Promise(resolve => {
         fixture.finishAdmission = () => resolve({ revision: 1, jobs: [{ ...job, status: 'queued' }] });
       });
+      if (name === 'open_download' && args.request.history) return;
+      if (name === 'reveal_download' && args.request.history) throw new Error('The saved file was moved, replaced or removed.');
       if (name === 'acknowledge_downloads' || name === 'reveal_download') return;
       throw new Error('Unexpected command ' + name);
     }};
@@ -100,6 +102,11 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await expect(history.getByText('Previously saved')).toBeVisible();
   await history.locator('summary').click();
   await expect(history.getByText('earlier.mp4')).toBeVisible();
+  await expect(history.getByText('Location not recorded')).toBeVisible();
+  const savedFile = history.getByRole('group', {name:'earlier.mp4'});
+  await savedFile.getByRole('button', {name:'Open File'}).click();
+  await savedFile.getByRole('button', {name:'Show in Folder'}).click();
+  await expect(history.getByText('The saved file was moved, replaced or removed.')).toBeVisible();
   const first = 'https://example.invalid/first', second = 'https://example.invalid/second';
   const preview = page.locator('#download-preview-button');
   await page.locator('#download-url').fill(first); await preview.click();
@@ -131,7 +138,7 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await expect(history).toBeHidden();
   await page.locator('#settings-choose-folder').click();
   await page.evaluate(() => {
-    fixture.completed = [{id:'job-one', title:'Synthetic video', savedAt:1700000100, filenames:['video.mp4','video.info.json']}];
+    fixture.completed = [{id:'job-one', title:'Synthetic video', savedAt:1700000100, filenames:['video.mp4','video.info.json'], accessibleFiles:[0,1]}];
     fixture.snapshot(7, 'saved');
     fixture.snapshot(6, 'downloading', {percent: 19});
   });
@@ -146,11 +153,13 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await expect(meter).toHaveAttribute('aria-valuenow', '100');
   await expect(history.locator('#desktop-history-list > li > strong')).toHaveText(['Synthetic video', 'Previously saved']);
   await expect(history.getByText('earlier.mp4')).toBeVisible();
-  await page.getByRole('button', { name:'Show in Folder' }).click();
-  const commands = await page.evaluate(() => fixture.requests.filter(r => ['start_download', 'reveal_download'].includes(r.name)));
-  expect(commands).toHaveLength(2);
-  expect(commands[0]).toMatchObject({ name:'start_download', request:{ previewId:'<img src=x>', destinationId:'first', options:{ content:'video', maxHeight:360 } } });
-  expect(commands[1]).toEqual({ name:'reveal_download', request:{ jobId:'job-one', index:0 } });
+  await page.locator('#download-jobs').getByRole('button', { name:'Show in Folder' }).click();
+  const commands = await page.evaluate(() => fixture.requests.filter(r => ['open_download', 'start_download', 'reveal_download'].includes(r.name)));
+  expect(commands).toHaveLength(4);
+  expect(commands[0]).toEqual({ name:'open_download', request:{ jobId:'previous', index:0, history:true } });
+  expect(commands[1]).toEqual({ name:'reveal_download', request:{ jobId:'previous', index:0, history:true } });
+  expect(commands[2]).toMatchObject({ name:'start_download', request:{ previewId:'<img src=x>', destinationId:'first', options:{ content:'video', maxHeight:360 } } });
+  expect(commands[3]).toEqual({ name:'reveal_download', request:{ jobId:'job-one', index:0 } });
   const editSaved = page.getByRole('button', {name:'Edit Saved Video'});
   const outputs = page.getByRole('combobox', {name:'Saved output'});
   await outputs.selectOption('1');

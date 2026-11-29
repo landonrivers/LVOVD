@@ -296,6 +296,9 @@ impl Downloads {
     pub fn history_page(&self, limit: usize) -> Result<HistoryPage> {
         self.history.page(limit)
     }
+    pub fn history_export(&self, id: Uuid, index: usize) -> Result<PathBuf> {
+        self.history.exported_file(id, index)
+    }
     pub fn snapshot(&self) -> DownloadSnapshot {
         self.channel.borrow().clone()
     }
@@ -698,23 +701,34 @@ impl Downloads {
             .jobs
             .iter()
             .find(|job| job.view.job_id == id)
-            .map(|job| history::HistoryRecord {
-                id,
-                title: job.view.title.clone(),
-                saved_at: SystemTime::UNIX_EPOCH
-                    .elapsed()
-                    .unwrap_or_default()
-                    .as_secs(),
-                filenames: job
-                    .view
-                    .saved_files
-                    .iter()
-                    .map(|file| file.name.clone())
-                    .collect(),
+            .map(|job| {
+                (
+                    history::HistoryRecord {
+                        id,
+                        title: job.view.title.clone(),
+                        saved_at: SystemTime::UNIX_EPOCH
+                            .elapsed()
+                            .unwrap_or_default()
+                            .as_secs(),
+                        filenames: job
+                            .view
+                            .saved_files
+                            .iter()
+                            .map(|file| file.name.clone())
+                            .collect(),
+                    },
+                    job.exported
+                        .iter()
+                        .map(|(path, seal)| history::ExportReceipt {
+                            path: path.clone(),
+                            seal: seal.clone(),
+                        })
+                        .collect(),
+                )
             });
-        if let Some(record) = record {
+        if let Some((record, exports)) = record {
             let history = self.history.clone();
-            let _ = tokio::task::spawn_blocking(move || history.record(record)).await;
+            let _ = tokio::task::spawn_blocking(move || history.record(record, exports)).await;
         }
         self.update(id, |job| {
             job.view.status = Saved;
