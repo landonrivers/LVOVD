@@ -42,12 +42,14 @@ pub(crate) struct WaveformWindow {
 pub(crate) struct ResultRequest {
     workbench_id: Uuid,
     result_id: Uuid,
+    destination_id: Uuid,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct ResultsRequest {
     workbench_id: Uuid,
     result_ids: Vec<Uuid>,
+    destination_id: Uuid,
 }
 
 #[derive(Deserialize)]
@@ -123,8 +125,7 @@ pub(crate) struct BatchReceipt {
     files: Vec<FileReceipt>,
 }
 
-// Emulate a human leaving the native folder dialog open. Only test builds
-// recognize these markers; the results are captured and published normally.
+// Pause after capturing the result leases and destination in test builds.
 #[cfg(feature = "test-driver")]
 async fn wait_for_test_folder_picker() -> Result<bool> {
     let Some(config) = std::env::var_os("LVOVD_DESKTOP_TEST_CONFIG").map(std::path::PathBuf::from)
@@ -149,11 +150,9 @@ async fn wait_for_test_folder_picker() -> Result<bool> {
 
 #[tauri::command]
 pub(crate) async fn save_results(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: ResultsRequest,
 ) -> Result<Option<BatchReceipt>> {
-    use tauri_plugin_dialog::DialogExt;
     if request.result_ids.is_empty() || request.result_ids.len() > 20 {
         return Err(AppError::new(
             "SAVE_REQUEST",
@@ -171,38 +170,11 @@ pub(crate) async fn save_results(
         }
         results.push(state.workbenches.batch_result(request.workbench_id, id)?);
     }
-    let _picker = state
-        .picker_admission
-        .try_lock()
-        .map_err(|_| AppError::new("PICKER_BUSY", "Finish the current file dialog first."))?;
+    let folder = state.destinations.capture(request.destination_id)?;
     #[cfg(feature = "test-driver")]
     if !wait_for_test_folder_picker().await? {
         return Ok(None);
     }
-    #[cfg(feature = "test-driver")]
-    let selected = std::env::var_os("LVOVD_DESKTOP_TEST_SAVE_FOLDER").map(std::path::PathBuf::from);
-    #[cfg(not(feature = "test-driver"))]
-    let selected: Option<std::path::PathBuf> = None;
-    let selected = if selected.is_some() {
-        selected
-    } else {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
-            .set_title("Save all processed files")
-            .pick_folder(move |path| {
-                let _ = send.send(path);
-            });
-        let cancel = state.assets.cancellation();
-        tokio::select! {
-            _ = cancel.cancelled() => return Err(AppError::new("CLOSING", "The application is closing.")),
-            value = receive => value.map_err(|_| AppError::new("SAVE_CANCELLED", "The save dialog closed."))?
-                .map(|p| p.into_path().map_err(|_| AppError::new("SAVE_PATH", "Choose a local destination."))).transpose()?
-        }
-    };
-    let Some(folder) = selected else {
-        return Ok(None);
-    };
     let owner = state.workbenches.clone();
     let workbench_id = request.workbench_id;
     let (saved_folder, files) = tauri::async_runtime::spawn_blocking(move || {
@@ -623,47 +595,17 @@ pub(crate) fn waveform_window(
 
 #[tauri::command]
 pub(crate) async fn save_result(
-    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: ResultRequest,
 ) -> Result<Option<String>> {
-    use tauri_plugin_dialog::DialogExt;
     let result = state
         .workbenches
         .result(request.workbench_id, request.result_id)?;
-    let _picker = state
-        .picker_admission
-        .try_lock()
-        .map_err(|_| AppError::new("PICKER_BUSY", "Finish the current file dialog first."))?;
-    #[cfg(feature = "test-driver")]
-    let selected = std::env::var_os("LVOVD_DESKTOP_TEST_SAVE_FOLDER")
-        .map(|path| std::path::PathBuf::from(path).join(&result.descriptor().filename));
-    #[cfg(not(feature = "test-driver"))]
-    let selected: Option<std::path::PathBuf> = None;
-    let selected = if selected.is_some() {
-        selected
-    } else {
-        let (send, receive) = tokio::sync::oneshot::channel();
-        app.dialog()
-            .file()
-            .set_title("Save processed file")
-            .set_file_name(&result.descriptor().filename)
-            .save_file(move |path| {
-                let _ = send.send(path);
-            });
-        let cancel = state.assets.cancellation();
-        tokio::select! {
-            _ = cancel.cancelled() => return Err(AppError::new("CLOSING", "The application is closing.")),
-            value = receive => value.map_err(|_| AppError::new("SAVE_CANCELLED", "The save dialog closed."))?
-                .map(|p| p.into_path().map_err(|_| AppError::new("SAVE_PATH", "Choose a local destination."))).transpose()?
-        }
-    };
-    let Some(path) = selected else {
-        return Ok(None);
-    };
+    let folder = state.destinations.capture(request.destination_id)?;
     let owner = state.workbenches.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || {
-        owner.save_result(request.workbench_id, result, &path)
+        let identity = lvovd_core::export::destination_id(&folder)?;
+        owner.save_result_to_folder(request.workbench_id, result, &folder, identity)
     })
     .await
     .map_err(|_| {
@@ -703,7 +645,13 @@ mod tests {
         assert!(serde_json::from_value::<ConversionRequest>(serde_json::json!({"workbenchId":id,"sourceId":id,"inputAssetId":id,"draftRevision":0,"targetId":"mp3","inputRole":"edited-output"})).is_err());
         assert!(
             serde_json::from_value::<ResultRequest>(
-                serde_json::json!({"workbenchId":id,"resultId":id,"destination":"untrusted"})
+                serde_json::json!({"workbenchId":id,"resultId":id,"destinationId":id})
+            )
+            .is_ok()
+        );
+        assert!(
+            serde_json::from_value::<ResultRequest>(
+                serde_json::json!({"workbenchId":id,"resultId":id,"destinationId":id,"destination":"untrusted"})
             )
             .is_err()
         );

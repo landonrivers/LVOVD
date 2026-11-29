@@ -51,12 +51,11 @@ async function scenario(file, index, provider, providerReplay) {
   const directEnv = { ...env, TAURI_WEBDRIVER_PORT: String(port), LVOVD_DESKTOP_TEST_FILE: file,
     LVOVD_DESKTOP_TEST_MEDIA_CONTENTION: '1' };
   const config = fs.mkdtempSync(path.join(resultDir, 'native-config-'));
-  const processedFolder = path.join(config, 'Saved results');
-  fs.mkdirSync(processedFolder);
-  directEnv.LVOVD_DESKTOP_TEST_SAVE_FOLDER = processedFolder;
   directEnv.LVOVD_DESKTOP_TEST_CONFIG = config;
   const destination = path.join(config, 'Downloads');
   fs.mkdirSync(destination);
+  const processedFolder = destination;
+  fs.writeFileSync(path.join(config, 'download-destination.json'), JSON.stringify({ folder: destination }));
   directEnv.LVOVD_DESKTOP_TEST_DOWNLOAD_FOLDER = destination;
   if (index === 3) directEnv.LVOVD_DESKTOP_TEST_INTERRUPT_PROXY = '1';
   for (const key of ['FFPROBE', 'FFMPEG', 'NODE', 'YTDLP']) delete directEnv['LVOVD_DESKTOP_' + key];
@@ -290,7 +289,7 @@ async function scenario(file, index, provider, providerReplay) {
         try {
           await browser.$('#processing-download-all').click();
           await browser.waitUntil(() => fs.existsSync(path.join(config, 'save-picker-open')), {timeout:5000});
-          // Change the second output after the dialog captured both results.
+          // Change the second output after both result leases were captured.
           await editResult(1, '00:00:01.750');
           await browser.waitUntil(() => browser.$('#conversion-start').isEnabled(), {timeout:15000});
           await browser.$('#conversion-start').click();

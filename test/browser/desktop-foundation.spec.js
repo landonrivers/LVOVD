@@ -62,7 +62,7 @@ async function setup(page, bridge = true, retired = false) {
             previews: [{sourceAssetId: ids[0], status: 'preparing'}]
           }); });
         }
-        if (command === 'save_result') return new Promise(resolve => { fixture.resolveSave = resolve; });
+        if (command === 'save_result') return new Promise(resolve => { fixture.saveRequest = args.request; fixture.resolveSave = resolve; });
         if (command === 'cleanup_workbench') return new Promise(resolve => { fixture.resolveCleanup = () => { fixture.retired=false; resolve(null); }; });
         throw new Error('Unexpected command: ' + command);
       }
@@ -224,6 +224,7 @@ test('desktop adapter has no browser HTTP fallback', async ({ page }) => {
 test('desktop save status survives updates and late receipts cannot relabel a replacement', async ({ page }) => {
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await setup(page);
+  await page.evaluate(() => LVOVDWorkspaceTransport.setSaveDestination('40000000-0000-4000-8000-000000000001'));
   await page.evaluate(ids => window.fixture.snapshot(0,[0],[],null,{jobs:[{sourceId:ids[0],status:'queued',draftRevision:0}]}),ids);
   await page.evaluate(ids => {
     const result = window.fixture.result = {resultId:ids[2],sourceId:ids[0],filename:'Synthetic.wav',size:100,draftRevision:0,noOp:true,review:{},inspection:{durationSeconds:2,format:'wav',container:{kind:'wav'},video:null,audio:{codec:'pcm_s16le',sampleRate:48000,channels:1}}};
@@ -233,6 +234,7 @@ test('desktop save status survives updates and late receipts cannot relabel a re
   await expect(page.locator('#conversion-status')).not.toContainText('Validating output');
   await row.locator('[data-result="download"]').click();
   await expect(row.locator('[data-result="status"]')).toHaveText('Saving…');
+  expect(await page.evaluate(() => fixture.saveRequest.destinationId)).toBe('40000000-0000-4000-8000-000000000001');
   await page.evaluate(() => { window.fixture.sources[0].name='Updated source label'; window.fixture.snapshot(2,[0,1],[],null,{results:[window.fixture.result]}); });
   await expect(row.locator('[data-result="status"]')).toHaveText('Saving…');
   await page.evaluate(() => window.fixture.resolveSave('Synthetic (1).wav'));

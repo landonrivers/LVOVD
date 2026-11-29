@@ -59,16 +59,21 @@ test('Download keeps the latest preview and job revision across navigation', asy
     const choices = { id: 'first', path: '/first' };
     const job = { jobId: 'job-one', title: 'Synthetic video', filename: 'video.mp4', destination: '/first' };
     const fixture = window.fixture = { requests: [], pending: {}, job };
-    window.LVOVDWorkspaceTransport = { ready: Promise.resolve({ protocolVersion: 1, downloadGeneration: 0 }) };
+    window.LVOVDWorkspaceTransport = {
+      ready: Promise.resolve({ protocolVersion: 1, downloadGeneration: 0 }),
+      setSaveDestination(id) { fixture.editorDestination = id; }
+    };
     window.__TAURI__ = { core: { Channel: class {} } };
     window.LVOVDNative = { call: async (name, args) => {
       fixture.requests.push({ name, request: args?.request });
       if (name === 'runtime_health') return Object.fromEntries(['ffmpeg','ffprobe','ytdlp','providerRuntime'].map(key => [key,{ installed:true }]));
       if (name === 'download_destination') return choices;
-      if (name === 'list_history') return { records: [
+      if (name === 'list_history') return { records: fixture.cleared ? [] : [
         ...(fixture.completed || []),
-        {id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4','legacy.mp4'], accessibleFiles:[0]}
+        ...(!fixture.deleted ? [{id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4','legacy.mp4'], accessibleFiles:[0]}] : [])
       ], hasMore: false };
+      if (name === 'delete_history') { fixture.deleted = args.id === 'previous'; return; }
+      if (name === 'clear_history') { fixture.cleared = true; return; }
       if (name === 'choose_download_destination') return { id: 'second', path: '/second' };
       if (name === 'subscribe_downloads') {
         fixture.snapshot = (revision, status, progress) => args.channel.onmessage({ connectionId: 'new', snapshot: { revision, jobs: [{ ...job, status, progress,
@@ -151,7 +156,9 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await expect(page.locator('#download-jobs')).toContainText('/first');
   await expect(page.locator('.download-job-status')).toHaveText('Saved');
   await expect(meter).toHaveAttribute('aria-valuenow', '100');
-  await expect(history.locator('#desktop-history-list > li > strong')).toHaveText(['Synthetic video', 'Previously saved']);
+  await expect(page.locator('#editor-folder')).toHaveText('/second');
+  expect(await page.evaluate(() => fixture.editorDestination)).toBe('second');
+  await expect(history.locator('.history-record-heading strong')).toHaveText(['Synthetic video', 'Previously saved']);
   await expect(history.getByText('earlier.mp4')).toBeVisible();
   await page.locator('#download-jobs').getByRole('button', { name:'Show in Folder' }).click();
   const commands = await page.evaluate(() => fixture.requests.filter(r => ['open_download', 'start_download', 'reveal_download'].includes(r.name)));
@@ -160,6 +167,11 @@ test('Download keeps the latest preview and job revision across navigation', asy
   expect(commands[1]).toEqual({ name:'reveal_download', request:{ jobId:'previous', index:0, history:true } });
   expect(commands[2]).toMatchObject({ name:'start_download', request:{ previewId:'<img src=x>', destinationId:'first', options:{ content:'video', maxHeight:360 } } });
   expect(commands[3]).toEqual({ name:'reveal_download', request:{ jobId:'job-one', index:0 } });
+  await history.getByRole('button', {name:'Delete history for Previously saved'}).click();
+  await expect(history.getByText('Previously saved')).toHaveCount(0);
+  page.once('dialog', dialog => dialog.accept());
+  await history.getByRole('button', {name:'Clear All'}).click();
+  await expect(history.getByText('No completed downloads yet.')).toBeVisible();
   const editSaved = page.getByRole('button', {name:'Edit Saved Video'});
   const outputs = page.getByRole('combobox', {name:'Saved output'});
   await outputs.selectOption('1');

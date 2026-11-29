@@ -138,63 +138,16 @@ function Get-MediaReads([uri]$Source) {
 function Save-EditorResult($Directory) {
     $save = ById 'conversion-download'
     if ($save.Current.Name -notlike 'Save MKV*') {throw 'The editor did not offer the merged MKV original.'}
+    $before = @(Get-ChildItem -LiteralPath $Directory -File | ForEach-Object FullName)
     Invoke-Control $save
-    $condition = [Windows.Automation.AndCondition]::new(
-        [Windows.Automation.PropertyCondition]::new($ae::NameProperty,'Save processed file'),
-        [Windows.Automation.PropertyCondition]::new($ae::ProcessIdProperty,$AppPid))
     $end = [DateTime]::UtcNow.AddSeconds(30)
     do {
-        $dialog = [Windows.Automation.AutomationElement]::RootElement.FindFirst([Windows.Automation.TreeScope]::Children,$condition)
-        if ($dialog) {break}
+        $files = @(Get-ChildItem -LiteralPath $Directory -File -Filter '*.mkv' | Where-Object FullName -notin $before)
+        if ($files.Count -eq 1) {return $files[0].FullName}
+        if ($files.Count -gt 1) {throw 'Local Media published more than one editor result.'}
         Start-Sleep -Milliseconds 200
     } while ([DateTime]::UtcNow -lt $end)
-    if (!$dialog) {throw 'LVOVD did not open its Save processed file dialog.'}
-    # The system file picker can expose its Win32 edit as a UIA pane without a
-    # ValuePattern. Address only the filename field in our own identified dialog.
-    Add-Type -TypeDefinition @'
-using System;
-using System.Runtime.InteropServices;
-using System.Text;
-public static class ReviewSaveDialog {
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
-    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr count, StringBuilder text, uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
-    static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr count, string text, uint flags, uint timeout, out IntPtr result);
-    [DllImport("user32.dll")]
-    static extern bool PostMessage(IntPtr window, uint message, IntPtr id, IntPtr parameter);
-    public static string FileName(IntPtr edit) {
-        var text = new StringBuilder(512);
-        IntPtr result;
-        if (SendMessageTimeout(edit, 0x000D, (IntPtr)text.Capacity, text, 2, 2000, out result) == IntPtr.Zero) return "";
-        return text.ToString();
-    }
-    public static void Save(IntPtr dialog, IntPtr edit, string file) {
-        IntPtr result;
-        if (SendMessageTimeout(edit, 0x000C, IntPtr.Zero, file, 2, 2000, out result) == IntPtr.Zero || FileName(edit) != file)
-            throw new InvalidOperationException("The file picker did not accept the requested path.");
-        if (!PostMessage(dialog, 0x0111, (IntPtr)1, IntPtr.Zero)) throw new InvalidOperationException("Could not confirm the Save dialog.");
-    }
-}
-'@
-    $end = [DateTime]::UtcNow.AddSeconds(15)
-    do {
-        $nameHost = Find-Control $dialog $ae::AutomationIdProperty 'FileNameControlHost'
-        if ($nameHost) {
-            $edit = Find-Control $nameHost $ae::ClassNameProperty 'Edit'
-            if ($edit -and $edit.Current.NativeWindowHandle) {break}
-        }
-        Start-Sleep -Milliseconds 200
-    } while ([DateTime]::UtcNow -lt $end)
-    if (!$edit -or !$edit.Current.NativeWindowHandle) {throw 'Could not locate the native filename input.'}
-    # Explorer can hide the extension in its proposed filename.
-    $target = Join-Path $Directory ('editor-source-' + [guid]::NewGuid() + '.mkv')
-    [ReviewSaveDialog]::Save($dialog.Current.NativeWindowHandle,$edit.Current.NativeWindowHandle,$target)
-    $end = [DateTime]::UtcNow.AddSeconds(30)
-    while (!(Test-Path -LiteralPath $target -PathType Leaf)) {
-        if ([DateTime]::UtcNow -gt $end) {throw 'Local Media did not publish the selected original-file result.'}
-        Start-Sleep -Milliseconds 200
-    }
-    return $target
+    throw 'Local Media did not save the result to the configured output folder.'
 }
 function Read-Caption($File) {
     if ($File -notmatch '\.srt$') {throw 'Expected an SRT companion.'}
@@ -313,8 +266,9 @@ try {
         Invoke-Control (ById 'conversion-start')
         if ((ById 'conversion-download').Current.Name -notlike 'Save MKV*') {throw 'No-op processing did not prepare the MKV result.'}
         $evidence.preparedResult = 'MKV'
+        $result = $null
         if ($SaveEditorCopy) {
-            $result = Save-EditorResult (Split-Path -Parent $Receipt)
+            $result = Save-EditorResult $Destination
             & node.exe $fixtureScript verify-editor $ffprobe $chosen $result
             if ($LASTEXITCODE) {throw 'The saved result did not preserve the selected full-length video and audio packets.'}
             Record-File 'Saved editor original' $result
@@ -323,7 +277,7 @@ try {
         if ($reads.'/vp9.mp4' -ne 1 -or $reads.'/opus.mp4' -ne 1 -or @($reads.PSObject.Properties).Count -ne 2) {
             throw "Expected exactly one GET for each selected track, observed $($reads | ConvertTo-Json -Compress)."
         }
-        $afterExports = @(Get-ChildItem -LiteralPath $Destination -File | ForEach-Object FullName)
+        $afterExports = @(Get-ChildItem -LiteralPath $Destination -File | ForEach-Object FullName | Where-Object { $_ -ne $result })
         if (($beforeExports -join '|') -cne ($afterExports -join '|') -or (Count-Named 'Open File') -ne $beforeJobs) {
             throw 'Edit Source Video published a Download output or created a saved Download job.'
         }

@@ -104,7 +104,10 @@
   </section>
   <section id="desktop-history" class="download-view" aria-labelledby="desktop-history-title">
     <div class="lookup-panel">
-      <h2 id="desktop-history-title">Download History</h2>
+      <div class="progress-head">
+        <h2 id="desktop-history-title">Download History</h2>
+        <button type="button" class="text-button" id="desktop-history-clear" hidden>Clear All</button>
+      </div>
       <p id="desktop-history-status" class="status" role="status">Loading download history…</p>
       <ul id="desktop-history-list" class="download-jobs" hidden></ul>
       <button type="button" class="text-button" id="desktop-history-more" hidden>Show More</button>
@@ -112,7 +115,7 @@
     </div>
   </section>
   <section id="desktop-settings" class="download-view" aria-labelledby="settings-heading" tabindex="-1" hidden>
-    <h2 id="settings-heading">Settings</h2><h3>Download folder</h3>
+    <h2 id="settings-heading">Settings</h2><h3>Output folder</h3>
     <div class="download-destination"><span id="settings-folder">Choose a folder</span> <button type="button" class="text-button" id="settings-choose-folder" disabled>Choose folder</button></div>
     <p class="help">Queued downloads keep the folder selected when they were added.</p>
     <p id="settings-message" role="status"></p>

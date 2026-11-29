@@ -5,7 +5,7 @@
   const url = el('download-url'), message = el('download-message');
   const previewButton = el('download-preview-button'), start = el('download-start');
   const edit = el('download-edit-source'), editNote = el('download-edit-note');
-  const folders = [el('download-choose-folder'), el('settings-choose-folder')];
+  const folders = [el('download-choose-folder'), el('editor-choose-folder'), el('settings-choose-folder')];
   const rows = new Map();
   const states = { queued: 'Queued', downloading: 'Downloading', processing: 'Processing',
     saving: 'Saving', saved: 'Saved', saveFailed: 'Save failed', failed: 'Failed', cancelling: 'Cancelling', cancelled: 'Cancelled' };
@@ -14,8 +14,27 @@
   let destination = null, preview = null, previewGeneration = 0, revision = -1;
   const historyList = el('desktop-history-list'), historyStatus = el('desktop-history-status');
   const historyMore = el('desktop-history-more'), historyRetry = el('desktop-history-retry');
+  const historyClear = el('desktop-history-clear');
   const historyRows = new Map(), dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   let historyLimit = 20, historyRequest = 0;
+  let historyMutating = false;
+
+  async function removeHistory(id) {
+    if (historyMutating) return;
+    if (!id && !window.confirm('Clear all download history? Saved files will stay on disk.')) return;
+    historyMutating = true;
+    try {
+      if (id) await native.call('delete_history', { id });
+      else await native.call('clear_history');
+      await refreshHistory();
+    } catch (error) {
+      historyStatus.textContent = error.message;
+      historyStatus.classList.add('error');
+    } finally {
+      historyMutating = false;
+    }
+  }
+  historyClear.onclick = () => removeHistory();
 
   function historyFile(list, record, index, name) {
     const file = child(list, 'li');
@@ -65,8 +84,16 @@
         if (!row) {
           row = document.createElement('li');
           historyRows.set(record.id, row);
-          const title = child(row, 'strong');
+          const heading = child(row, 'div');
+          heading.className = 'history-record-heading';
+          const title = child(heading, 'strong');
           title.textContent = record.title;
+          const remove = child(heading, 'button');
+          remove.type = 'button';
+          remove.className = 'text-button';
+          remove.textContent = 'Delete';
+          remove.setAttribute('aria-label', 'Delete history for ' + record.title);
+          remove.onclick = () => removeHistory(record.id);
           const saved = new Date(record.savedAt * 1000);
           const summary = child(child(row, 'details'), 'summary');
           const stamp = Number.isFinite(saved.valueOf()) ? dateFormat.format(saved) : 'Date unavailable';
@@ -78,6 +105,7 @@
       }
       for (const [id, row] of historyRows) if (!seen.has(id)) { row.remove(); historyRows.delete(id); }
       historyList.hidden = records.length === 0;
+      historyClear.hidden = records.length === 0;
       historyMore.hidden = !hasMore;
       historyRetry.hidden = true;
       historyStatus.classList.remove('error');
@@ -106,7 +134,7 @@
       video ? 'Edit opens the full source. Ranges, extras and SponsorBlock apply to Download.' :
       choices.av || choices.video ? 'Choose Video + Audio or Video Only to edit the source.' : 'This source has no editable video.';
     for (const button of folders) button.disabled = !ready || choosing;
-    for (const id of ['settings-folder', 'download-folder']) el(id).textContent = destination?.path || 'Choose a folder';
+    for (const id of ['settings-folder', 'download-folder', 'editor-folder']) el(id).textContent = destination?.path || 'Choose a folder';
     for (const row of rows.values()) {
       row.retry.disabled = !destination || choosing || row.pending;
       row.edit.disabled = !ready || openingEditor || intakeBusy;
@@ -159,13 +187,18 @@
       if (generation === previewGeneration) { previewing = false; controls(); }
     }
   });
-  async function choose() {
+  function setDestination(choice) {
+    destination = choice;
+    globalThis.LVOVDWorkspaceTransport.setSaveDestination(choice?.id || null);
+  }
+  async function choose(event) {
     if (choosing) return;
     choosing = true; controls();
-    const status = el('desktop-settings').hidden ? message : el('settings-message');
+    const status = event.currentTarget.id === 'editor-choose-folder' ? el('editor-folder-status')
+      : el('desktop-settings').hidden ? message : el('settings-message');
     try {
       const choice = await native.call('choose_download_destination');
-      if (choice) { destination = choice; status.textContent = ''; }
+      if (choice) { setDestination(choice); status.textContent = ''; }
     } catch (error) { status.textContent = error.message; }
     finally { choosing = false; controls(); }
   }
@@ -315,7 +348,8 @@
   }
   try {
     const handshake = await globalThis.LVOVDWorkspaceTransport.ready;
-    destination = await native.call('download_destination');
+    setDestination(await native.call('download_destination'));
+    el('editor-destination').hidden = false;
     const channel = new globalThis.__TAURI__.core.Channel();
     let connectionId;
     function receive(value) {

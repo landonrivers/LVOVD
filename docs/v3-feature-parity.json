@@ -4713,7 +4713,7 @@
           "open_result_folder"
         ]
       },
-      "status": "Verified",
+      "status": "Integrated",
       "implementation": {
         "rust": [
           "crates/lvovd-core/src/workbenches.rs",
@@ -4746,7 +4746,7 @@
       },
       "acceptance": [
         "No failed/cancelled attempt is substituted with an older result; replacement/removal stops pending saves and reports actual save outcomes.",
-        "Save All shows the chosen folder, successful count, actual filenames and individual failures. A cancelled picker or failed retry preserves the last confirmed receipt. Retrying one file preserves earlier exports."
+        "Save All uses the displayed output folder and shows the successful count, actual filenames and individual failures. Cancelling a folder change or failing a retry preserves the last confirmed receipt. Retrying one file preserves earlier exports."
       ],
       "evidence": [
         {
@@ -4794,7 +4794,7 @@
           "notes": "Save All reported 2 of 2 with matching on-disk sizes. Cancelling the next picker preserved that receipt. Replacing one result during a held picker yielded 1 of 2 with the saved filename and a per-file error. A missing destination on retry preserved the partial receipt. Retrying the second file alone added one export and preserved the first file's bytes. Open Folder rejected a replacement directory. The successful file-manager handoff remains untested on this platform."
         }
       ],
-      "remaining": ""
+      "remaining": "The historical native receipts cover the prior save dialog. Verify the shared output preference, changing the folder and direct Save All on all native platforms."
     },
     {
       "id": "media.reset",
@@ -5526,24 +5526,32 @@
           "clear_history"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "src-tauri/src/download_commands.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "desktop/index.html"
+        ]
       },
       "tests": {
         "reference": [
           "test/history-ui.test.js",
           "test/history-api.test.js"
         ],
-        "rust": [],
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs"
+        ],
         "native": []
       },
       "acceptance": [
         "Test deletion, confirmation and storage failure; saved files remain intact."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Delete and confirmed Clear All remove History records and saved-file receipts. Local persistence and file preservation are tested. Native platform and storage-failure acceptance remain."
     },
     {
       "id": "history.reuse",
@@ -5903,7 +5911,7 @@
         "Later folder changes affect future jobs only; invalid/disconnected destinations fail before admission or expose save recovery."
       ],
       "evidence": [],
-      "remaining": "Download captures the default or chosen folder and reviewed name. Apply the same admission contract to Local Media and multi-output batches."
+      "remaining": "Download captures the shared output folder and reviewed name at queue admission. Local Media shows the same preference and captures it when Save or Save All is clicked. Native acceptance of changing destinations across workflows and automatic saving at processing completion remain."
     },
     {
       "id": "desktop.saving",

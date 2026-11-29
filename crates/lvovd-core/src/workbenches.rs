@@ -808,7 +808,17 @@ impl Workbenches {
         result: crate::processing_operation::OutputLease,
         destination: &std::path::Path,
     ) -> Result<PathBuf> {
-        self.save_current_result(id, result, destination, None)
+        self.save_current_result(id, result, destination, None, false)
+    }
+    pub fn save_result_to_folder(
+        &self,
+        id: Uuid,
+        result: crate::processing_operation::OutputLease,
+        folder: &std::path::Path,
+        identity: (u64, u64),
+    ) -> Result<PathBuf> {
+        let destination = folder.join(&result.descriptor().filename);
+        self.save_current_result(id, result, &destination, Some(identity), false)
     }
     pub fn save_batch_result(
         &self,
@@ -818,20 +828,21 @@ impl Workbenches {
         identity: (u64, u64),
     ) -> Result<PathBuf> {
         let destination = folder.join(&result.descriptor().filename);
-        self.save_current_result(id, result, &destination, Some(identity))
+        self.save_current_result(id, result, &destination, Some(identity), true)
     }
     fn save_current_result(
         &self,
         id: Uuid,
         result: crate::processing_operation::OutputLease,
         destination: &std::path::Path,
-        bulk_folder: Option<(u64, u64)>,
+        folder: Option<(u64, u64)>,
+        batch: bool,
     ) -> Result<PathBuf> {
         let result_id = result.descriptor().result_id;
         let source_id = result.descriptor().source_id;
-        crate::export::save_copy_checked(result, destination, bulk_folder, || {
+        crate::export::save_copy_checked(result, destination, folder, || {
             self.result(id, result_id)?;
-            if bulk_folder.is_some() {
+            if batch {
                 self.0.queue.check_batch_result(source_id, result_id)?;
             }
             if self

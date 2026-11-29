@@ -527,6 +527,11 @@
           </div>
           <section id="processing-finish" class="processing-finish" aria-labelledby="processing-review-title">
             <h3 id="processing-review-title">Ready to process selected file</h3>
+            <div id="editor-destination" class="download-destination" hidden>
+              <strong>Save to</strong> <span id="editor-folder">Choose a folder</span>
+              <button type="button" class="text-button" id="editor-choose-folder" disabled>Choose folder</button>
+              <span id="editor-folder-status" class="status error" role="status"></span>
+            </div>
             <p id="processing-draft-status" class="help" role="status"></p>
             <dl id="processing-plan-facts" class="processing-plan-facts"></dl>
             <div id="conversion-plan" aria-live="polite"><h4 id="conversion-plan-title"></h4><details class="processing-review-details"><summary>Processing details</summary><ul id="conversion-changes"></ul></details></div>

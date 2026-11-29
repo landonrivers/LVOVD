@@ -34,7 +34,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 
 <!-- parity-table:start -->
 
-87 required entries: 30 Missing, 0 Ported, 19 Integrated, 38 Verified. These counts describe migration work, not a completion percentage.
+87 required entries: 29 Missing, 0 Ported, 21 Integrated, 37 Verified. These counts describe migration work, not a completion percentage.
 
 | Stable ID | Capability | Native location | Stage | Status |
 |---|---|---|---|---|
@@ -97,7 +97,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 | `media.batch-review` | Review All Files | Local Media / Batch review | 8C | Verified |
 | `media.processing-queue` | Sequential processing queue | Local Media / Processing results | 8C | Integrated |
 | `media.results` | Individual results and revisions | Local Media / Processing results | 8C | Verified |
-| `media.bulk-save` | Download All equivalent | Local Media / Processing results | 8D | Verified |
+| `media.bulk-save` | Download All equivalent | Local Media / Processing results | 8D | Integrated |
 | `media.reset` | Reset File | Local Media / Files | 8C | Verified |
 | `media.remove` | Remove File and Discard | Local Media / Files | 8C | Integrated |
 | `media.cleanup` | Reachable cleanup recovery | Local Media / Cleanup recovery | 8C | Verified |
@@ -107,7 +107,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 | `media.leases` | Output leases and retirement | Local Media / Playback and results | 8C | Verified |
 | `history.records` | Durable terminal history | History | 8D | Missing |
 | `history.presentation` | History details and pagination | History | 8D | Integrated |
-| `history.deletion` | Delete and Clear All | History | 8D | Missing |
+| `history.deletion` | Delete and Clear All | History | 8D | Integrated |
 | `history.reuse` | Use Again | History → Download | 8D | Missing |
 | `history.faults` | Nonfatal history faults | History / Download | 8D | Integrated |
 | `runtime.health` | Runtime status and Recheck | Settings / Runtime | 8E | Missing |

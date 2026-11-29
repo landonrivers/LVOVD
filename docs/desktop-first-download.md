@@ -10,6 +10,8 @@ This staging milestone starts at the [8C merge](https://github.com/landonrivers/
 4. Use **Edit Saved Video** on a saved video row to open that output in Local Media. For a download with multiple outputs, select the video or chapter you want first. Local Media uses an owned copy of the saved file and restores its draft when reopened.
 5. **Download History** below Local Media keeps the latest 200 completed downloads across restarts. Expand a row to see each output and use **Open File** or **Show in Folder**. The app checks that the original saved file is still at its recorded location. Older rows show **Location not recorded** because earlier builds stored filenames only. Failed and cancelled records and legacy history import are tracked separately.
 
+Use **Delete** to remove one History entry or **Clear All** to remove all entries after confirming. Both actions remove their History shortcuts and leave the saved files on disk.
+
 To edit a video, select **Video + Audio** or **Video Only**, choose a profile and resolution or exact source streams, then click **Edit Source Video** beside Download. The full video opens in Local Media alongside any files already there. Its cuts start from the original timeline. Returning to the same Preview and choices reopens the retained file and its draft. The [v2.7 release](https://github.com/landonrivers/LVOVD/releases/tag/v2.7.0) remains available for playlist and History workflows.
 
 ## How the implementation fits together

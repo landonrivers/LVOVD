@@ -260,7 +260,7 @@ async fn foreground_jobs_preempt_analysis_and_saved_copies_are_collision_safe() 
             .bits_per_raw_sample,
         Some(24)
     );
-    let destination = f.root.path().join("saved.flac");
+    let destination = f.root.path().join(&output.filename);
     let unavailable = f.root.path().join("unavailable-folder").join("saved.flac");
     assert_eq!(
         f.owner
@@ -300,9 +300,20 @@ async fn foreground_jobs_preempt_analysis_and_saved_copies_are_collision_safe() 
     let lease = f.owner.result(f.workbench, output.result_id).unwrap();
     let saved = f
         .owner
-        .save_result(f.workbench, lease, &destination)
+        .save_result_to_folder(
+            f.workbench,
+            lease,
+            destination.parent().unwrap(),
+            lvovd_core::export::destination_id(destination.parent().unwrap()).unwrap(),
+        )
         .unwrap();
-    assert_eq!(saved.file_name().unwrap(), "saved (1).flac");
+    assert_eq!(
+        saved.file_name().unwrap().to_string_lossy(),
+        format!(
+            "{} (1).flac",
+            destination.file_stem().unwrap().to_string_lossy()
+        )
+    );
     assert_eq!(std::fs::read(&destination).unwrap(), b"existing user file");
     let reader = f.owner.media_lease(output.result_id).unwrap();
     assert_eq!(reader.size(), output.size);

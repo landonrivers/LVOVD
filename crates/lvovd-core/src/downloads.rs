@@ -299,6 +299,9 @@ impl Downloads {
     pub fn history_export(&self, id: Uuid, index: usize) -> Result<PathBuf> {
         self.history.exported_file(id, index)
     }
+    pub fn remove_history(&self, id: Option<Uuid>) -> Result<()> {
+        self.history.remove(id)
+    }
     pub fn snapshot(&self) -> DownloadSnapshot {
         self.channel.borrow().clone()
     }

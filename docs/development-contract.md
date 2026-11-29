@@ -53,6 +53,7 @@ Every released v2.7 media capability and workflow is mandatory. Use the [feature
 - Keep waveform limits: one decode, a 120-second deadline, duration-derived decoded-byte ceiling, at most 200,000 peak pairs, bins no finer than 10 ms, and at most 4,096 returned pairs. Foreground processing preempts analysis and waits for child exit.
 - Revocation prevents new access immediately. Reservations and cleanup ownership remain until workers/readers exit and deletion succeeds. Late responses cannot restore removed entries or replace another selection's state.
 - Never delete user originals or exported files as workspace/history cleanup. Native export saves are collision-safe, distinguish processing/saving/saved/failure, and permit save retries without reprocessing. Queued work captures its destination and filename.
+- Download and Local Media share the output folder in Settings. The editor shows the folder beside its processing controls. Save and Save All use that folder as selected when clicked. Choose folder updates the preference for future saves.
 - Save every selected media/companion output, including Extras Only and chapter batches. Preserve individual Open/Show in Folder/Save Copy and a guarded bulk-save equivalent; never substitute old successful outputs for failed latest attempts.
 - Persist settings, terminal history, and the export catalog; do not restore editing sessions or queues. Keep legacy history import honest about unknown saved paths.
 

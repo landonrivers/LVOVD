@@ -187,7 +187,7 @@ pub(crate) async fn choose_download_destination(
         let (send, receive) = tokio::sync::oneshot::channel();
         app.dialog()
             .file()
-            .set_title("Choose download folder")
+            .set_title("Choose output folder")
             .pick_folder(move |path| {
                 let _ = send.send(path);
             });
@@ -227,6 +227,28 @@ pub(crate) async fn list_history(
             AppError::new(
                 "HISTORY_READ",
                 "Could not read Download History. Try again.",
+            )
+        })?
+}
+
+#[tauri::command]
+pub(crate) async fn delete_history(state: State<'_, AppState>, id: Uuid) -> Result<()> {
+    remove_history(&state, Some(id)).await
+}
+
+#[tauri::command]
+pub(crate) async fn clear_history(state: State<'_, AppState>) -> Result<()> {
+    remove_history(&state, None).await
+}
+
+async fn remove_history(state: &AppState, id: Option<Uuid>) -> Result<()> {
+    let owner = state.downloads.clone();
+    tauri::async_runtime::spawn_blocking(move || owner.remove_history(id))
+        .await
+        .map_err(|_| {
+            AppError::new(
+                "HISTORY_WRITE",
+                "Could not update Download History. Try again.",
             )
         })?
 }

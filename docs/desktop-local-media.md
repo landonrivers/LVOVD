@@ -40,6 +40,8 @@ Local Media sits below Download on the main **Download & Edit** screen. The file
 
 The timeline and trim controls use light tan surfaces with dark text, leaf-green retained ranges, hatched cuts and a berry-red playhead. Scrolling over the timeline moves the page. Use Zoom In, Zoom Out, or Full Timeline to change the view.
 
+The editor's **Save to** row shows the shared output folder from Settings. **Save MP4** and **Save All** use the displayed folder directly. Use **Choose folder** to change it for future saves. An existing filename gets a numbered suffix.
+
 Save All reports the number saved, the chosen folder and each file's outcome, including collision-adjusted names. Open Folder uses a session receipt issued by Rust for that save. Cancelling a later picker or failing to save any more files keeps the last successful destination available. After a partial save, a file's own Save action can retry just that file. Automatic saving to a remembered destination and the persistent export catalog remain part of 8D.
 
 ## Acceptance evidence

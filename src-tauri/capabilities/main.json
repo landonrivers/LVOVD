@@ -13,6 +13,8 @@
     "allow-edit-download-source",
     "allow-edit-saved-video",
     "allow-list-history",
+    "allow-delete-history",
+    "allow-clear-history",
     "allow-cancel-edit-download-source",
     "allow-start-download",
     "allow-cancel-download",

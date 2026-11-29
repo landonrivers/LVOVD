@@ -4,6 +4,11 @@
 (function(root) {
   const native = root.LVOVDNative;
   let active = null, current = null, revision = 0, connection = 0;
+  let destinationId = null;
+  function saveDestination() {
+    if (!destinationId) throw new Error('Choose an output folder under Save to, then try again.');
+    return destinationId;
+  }
   const ready = native.call('desktop_handshake').then(value => {
     if (value.protocolVersion !== 1) throw new Error('The desktop interface and backend versions do not match.');
     return value;
@@ -145,9 +150,12 @@
       return { sourceId: result.sourceId, collection: projection(result.snapshot, epoch) };
     },
     async save(output) {
-      return native.call('save_result', { request: { workbenchId: active, resultId: output.assetId } });
+      return native.call('save_result', { request: { workbenchId: active, resultId: output.assetId, destinationId: saveDestination() } });
     },
-    saveAll(workbenchId, outputs) { return native.call('save_results', { request: { workbenchId, resultIds: outputs.map(o => o.assetId) } }); },
+    async saveAll(workbenchId, outputs) {
+      return native.call('save_results', { request: { workbenchId, resultIds: outputs.map(o => o.assetId), destinationId: saveDestination() } });
+    },
+    setSaveDestination(id) { destinationId = id; },
     openFolder(workbenchId, receiptId) { return native.call('open_result_folder', { request: { workbenchId, receiptId } }); },
     preview(output) {
       root.document.dispatchEvent(new CustomEvent('lvovd:preview-result', { detail: { url: output.playbackUrl, name: output.filename, audio: !output.inspection?.video } }));

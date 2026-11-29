@@ -485,6 +485,8 @@ fn main() {
             edit_download_source,
             edit_saved_video,
             list_history,
+            delete_history,
+            clear_history,
             cancel_edit_download_source,
             start_download,
             cancel_download,

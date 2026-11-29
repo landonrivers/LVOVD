@@ -81,6 +81,9 @@ main > section:last-of-type, .desktop-local { padding-bottom: 24px; }
 #desktop-history { padding-bottom: 24px; }
 #desktop-history-status:empty { display: none; }
 #desktop-history-list > li { background: var(--field); }
+.history-record-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.history-record-heading strong { overflow-wrap: anywhere; }
+.history-record-heading button { flex: none; }
 #desktop-history-list summary { width: fit-content; color: var(--berry); cursor: pointer; }
 #desktop-history-list details li { padding: 0; border: 0; background: transparent; overflow-wrap: anywhere; }
 #desktop-history-list .history-file { margin: 5px 0; }
@@ -276,6 +279,8 @@ input[type=checkbox], input[type=radio], .processing-rate-choice input { accent-
 .audio-waveform { --waveform-stroke: #29492f; z-index: 2; }
 #processing-finish { margin: 0; padding: 10px; }
 #processing-finish h3 { margin: 0; }
+#editor-folder { overflow-wrap: anywhere; }
+#editor-folder-status:empty { display: none; }
 #processing-finish > .help, #processing-plan-facts { margin: 4px 0; }
 .processing-finish > .local-media-actions { margin: 8px 0 0; }
 .processing-primary.button.primary { min-height: 38px; font-size: 15px; width: auto; }

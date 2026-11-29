@@ -38,7 +38,8 @@ async function verifyHandoff(browser, fixture, preview, choose, ffprobe, destina
   await browser.$('#conversion-download').click();
   const saved = () => browser.$('[data-result="status"]').getText();
   await wait(async () => (await saved()).startsWith('Saved '), 'Local no-op was not saved');
-  require('./profile-fixture.cjs').verify(ffprobe, path.join(localExports, (await saved()).slice(6)), candidate, true);
+  const savedName = (await saved()).slice(6);
+  require('./profile-fixture.cjs').verify(ffprobe, path.join(localExports, savedName), candidate, true);
 
   await browser.execute(() => {
     const input = document.getElementById('editor-start-time');
@@ -92,7 +93,7 @@ async function verifyHandoff(browser, fixture, preview, choose, ffprobe, destina
   assert.deepEqual(fixture.mediaReads(), { ...beforeManual, '/avc.mp4': (beforeManual['/avc.mp4'] || 0) + 1,
     '/opus.mp4': (beforeManual['/opus.mp4'] || 0) + 1 });
   assert.equal(await jobs(), beforeJobs, 'Editor acquisition must not create Download queue rows');
-  assert.deepEqual(fs.readdirSync(destination), beforeExports, 'Editor acquisition must not publish Download outputs');
+  assert.deepEqual(fs.readdirSync(destination).filter(name => name !== savedName), beforeExports, 'Only the explicitly saved edit may add a file');
   await browser.execute(() => { window.confirm = () => true; });
   await browser.$('#workspace-discard').click();
   await wait(async () => (await state()).selectedId === first.selectedId, 'Removing the new source must restore the prior file');

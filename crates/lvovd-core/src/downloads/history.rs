@@ -29,6 +29,16 @@ struct Document {
     exports: BTreeMap<Uuid, Vec<ExportReceipt>>,
 }
 
+impl Default for Document {
+    fn default() -> Self {
+        Self {
+            version: 2,
+            records: Vec::new(),
+            exports: BTreeMap::new(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(super) struct ExportReceipt {
     pub(super) path: PathBuf,
@@ -122,11 +132,24 @@ impl CompletedHistory {
         Ok(receipt.path.clone())
     }
 
-    fn read_and_flush(
-        &self,
-        pending: &mut Vec<(HistoryRecord, Vec<ExportReceipt>)>,
-    ) -> Result<Document> {
-        let mut doc = match self.path.as_deref().map(File::open).transpose() {
+    pub(super) fn remove(&self, id: Option<Uuid>) -> Result<()> {
+        let mut pending = self.pending.lock().unwrap();
+        let mut doc = Document::default();
+        if let Some(id) = id {
+            doc = self.read()?;
+            doc.merge(&pending);
+            doc.records.retain(|record| record.id != id);
+            doc.exports.remove(&id);
+            doc.version = 2;
+        }
+        self.persist(&doc)?;
+        // Commit the metadata change before dropping pending records.
+        pending.retain(|(record, _)| self.path.is_none() && id.is_some_and(|id| id != record.id));
+        Ok(())
+    }
+
+    fn read(&self) -> Result<Document> {
+        match self.path.as_deref().map(File::open).transpose() {
             Ok(Some(file)) => {
                 let mut bytes = Vec::new();
                 file.take(MAX_BYTES + 1)
@@ -139,31 +162,34 @@ impl CompletedHistory {
                 if !matches!(doc.version, 1 | 2) || doc.records.len() > MAX_RECORDS {
                     return Err(read_error());
                 }
-                doc
+                Ok(doc)
             }
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(read_error()),
-            _ => Document {
-                version: 2,
-                records: Vec::new(),
-                exports: BTreeMap::new(),
-            },
-        };
-        doc.records
-            .retain(|record| !pending.iter().any(|(new, _)| new.id == record.id));
-        doc.records
-            .splice(0..0, pending.iter().map(|(record, _)| record.clone()));
-        doc.records.truncate(MAX_RECORDS);
-        for (record, exports) in pending.iter() {
-            doc.exports.insert(record.id, exports.clone());
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(read_error()),
+            _ => Ok(Document::default()),
         }
-        doc.exports
-            .retain(|id, _| doc.records.iter().any(|record| record.id == *id));
-        let Some(path) = self.path.as_deref().filter(|_| !pending.is_empty()) else {
-            return Ok(doc);
+    }
+
+    fn read_and_flush(
+        &self,
+        pending: &mut Vec<(HistoryRecord, Vec<ExportReceipt>)>,
+    ) -> Result<Document> {
+        let mut doc = self.read()?;
+        if !pending.is_empty() {
+            doc.merge(pending);
+            if self.path.is_some() {
+                self.persist(&doc)?;
+                pending.clear();
+            }
+        }
+        Ok(doc)
+    }
+
+    fn persist(&self, doc: &Document) -> Result<()> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
         };
         let parent = path.parent().ok_or_else(write_error)?;
-        doc.version = 2;
-        let bytes = serde_json::to_vec(&doc).map_err(|_| write_error())?;
+        let bytes = serde_json::to_vec(doc).map_err(|_| write_error())?;
         if bytes.len() as u64 > MAX_BYTES {
             return Err(write_error());
         }
@@ -175,8 +201,23 @@ impl CompletedHistory {
             .and_then(|_| temporary.as_file().sync_all())
             .map_err(|_| write_error())?;
         temporary.persist(path).map_err(|_| write_error())?;
-        pending.clear();
-        Ok(doc)
+        Ok(())
+    }
+}
+
+impl Document {
+    fn merge(&mut self, pending: &[(HistoryRecord, Vec<ExportReceipt>)]) {
+        self.version = 2;
+        self.records
+            .retain(|record| !pending.iter().any(|(new, _)| new.id == record.id));
+        self.records
+            .splice(0..0, pending.iter().map(|(record, _)| record.clone()));
+        self.records.truncate(MAX_RECORDS);
+        for (record, exports) in pending {
+            self.exports.insert(record.id, exports.clone());
+        }
+        self.exports
+            .retain(|id, _| self.records.iter().any(|record| record.id == *id));
     }
 }
 
@@ -218,6 +259,40 @@ fn write_error() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_and_clearing_history_leaves_published_files_intact() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.json");
+        let history = CompletedHistory::new(path.clone());
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let media = root.path().join("Fixture.mp4");
+        std::fs::write(&media, b"keep this file").unwrap();
+        for id in [first, second] {
+            history.record(
+                HistoryRecord {
+                    id,
+                    title: "Fixture".into(),
+                    saved_at: 1,
+                    filenames: vec!["Fixture.mp4".into()],
+                },
+                vec![ExportReceipt {
+                    path: media.clone(),
+                    seal: Seal::capture(&media).unwrap(),
+                }],
+            );
+        }
+        history.remove(Some(first)).unwrap();
+        let restarted = CompletedHistory::new(path.clone());
+        assert!(restarted.exported_file(first, 0).is_err());
+        assert_eq!(restarted.exported_file(second, 0).unwrap(), media);
+        restarted.remove(None).unwrap();
+        let cleared = CompletedHistory::new(path);
+        assert!(cleared.page(20).unwrap().records.is_empty());
+        assert!(cleared.exported_file(second, 0).is_err());
+        assert_eq!(std::fs::read(media).unwrap(), b"keep this file");
+    }
 
     #[test]
     fn legacy_history_does_not_guess_file_locations() {
