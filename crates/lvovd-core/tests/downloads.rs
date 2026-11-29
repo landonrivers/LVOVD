@@ -80,6 +80,148 @@ async fn wait_for(rx: &mut watch::Receiver<DownloadSnapshot>, id: Uuid, status: 
 }
 
 #[tokio::test]
+async fn real_playlist_selects_in_preview_order_and_stops_on_provider_rejection() {
+    use lvovd_core::downloads::DownloadOptions;
+    use std::{sync::Mutex, time::Instant};
+
+    let root = tempfile::tempdir().unwrap();
+    let tools = tools();
+    let bytes = Arc::new(fixture(&tools, &root.path().join("fixture.mp4"), true).await);
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let playlist = format!(
+        "<!doctype html><title>Test playlist</title><video src='{base}/first.mp4'></video><video src='{base}/denied.mp4'></video><video src='{base}/last.mp4'></video>"
+    );
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let server = tokio::spawn({
+        let requests = requests.clone();
+        let bytes = bytes.clone();
+        async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut buffer = [0; 8192];
+                let Ok(size) = socket.read(&mut buffer).await else {
+                    continue;
+                };
+                let request = String::from_utf8_lossy(&buffer[..size]);
+                let mut words = request.split_whitespace();
+                let method = words.next().unwrap_or("");
+                let path = words.next().unwrap_or("");
+                requests
+                    .lock()
+                    .unwrap()
+                    .push((path.to_owned(), Instant::now()));
+                let (status, body, content_type): (_, &[u8], _) = match path {
+                    "/playlist" => ("200 OK", playlist.as_bytes(), "text/html"),
+                    "/first.mp4" | "/last.mp4" => ("200 OK", &bytes, "video/mp4"),
+                    _ => ("403 Forbidden", b"", "text/plain"),
+                };
+                let headers = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                if socket.write_all(headers.as_bytes()).await.is_ok() && method == "GET" {
+                    let _ = socket.write_all(body).await;
+                }
+            }
+        }
+    });
+    let manager = Downloads::new(&root.path().join("sessions"), tools).unwrap();
+    let mut events = manager.subscribe();
+    let preview = manager.preview(format!("{base}/playlist")).await.unwrap();
+    let payload = serde_json::to_value(&preview).unwrap();
+    let entries = payload["playlist"]["entries"]
+        .as_array()
+        .expect("flat playlist preview");
+    assert_eq!(entries.len(), 3);
+    let ids: Vec<Uuid> = entries
+        .iter()
+        .map(|entry| {
+            assert_eq!(entry["selectable"], true);
+            serde_json::from_value(entry["id"].clone()).unwrap()
+        })
+        .collect();
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path == "/playlist")
+    );
+    let options = DownloadOptions {
+        profile: Some(Profile::Maximum),
+        max_height: Some(720),
+        ..Default::default()
+    };
+    let output = root.path().join("output");
+    std::fs::create_dir(&output).unwrap();
+    assert!(
+        manager
+            .enqueue_selected(
+                preview.preview_id,
+                output.clone(),
+                options.clone(),
+                vec![ids[0], Uuid::new_v4()]
+            )
+            .is_err()
+    );
+    assert!(manager.snapshot().jobs.is_empty());
+    let jobs = manager
+        .enqueue_selected(
+            preview.preview_id,
+            output.clone(),
+            options.clone(),
+            vec![ids[2], ids[1], ids[0], ids[0]],
+        )
+        .unwrap()
+        .jobs;
+    assert_eq!(jobs.len(), 3);
+    assert!(jobs[0].playlist_id.is_some());
+    assert!(
+        jobs.iter()
+            .all(|job| job.playlist_id == jobs[0].playlist_id)
+    );
+    wait_for(&mut events, jobs[0].job_id, DownloadStatus::Saved).await;
+    wait_for(&mut events, jobs[1].job_id, DownloadStatus::Failed).await;
+    wait_for(&mut events, jobs[2].job_id, DownloadStatus::Cancelled).await;
+    assert_eq!(
+        std::fs::read(manager.exported_path(jobs[0].job_id).unwrap()).unwrap(),
+        *bytes
+    );
+    {
+        let requests = requests.lock().unwrap();
+        let last_first = requests
+            .iter()
+            .rfind(|(path, _)| path == "/first.mp4")
+            .unwrap()
+            .1;
+        let denied = requests
+            .iter()
+            .filter(|(path, _)| path == "/denied.mp4")
+            .collect::<Vec<_>>();
+        assert_eq!(denied.len(), 1, "provider rejection must not be retried");
+        assert!(denied[0].1.duration_since(last_first) >= Duration::from_millis(500));
+        assert!(requests.iter().all(|(path, _)| path != "/last.mp4"));
+    }
+
+    let next = manager
+        .enqueue_selected(preview.preview_id, output, options, vec![ids[0], ids[2]])
+        .unwrap()
+        .jobs;
+    wait_for(&mut events, next[3].job_id, DownloadStatus::Saved).await;
+    manager.cancel(next[4].job_id).unwrap();
+    wait_for(&mut events, next[4].job_id, DownloadStatus::Cancelled).await;
+    manager.shutdown().await.unwrap();
+    assert!(
+        requests
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path != "/last.mp4")
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn real_single_url_review_acquire_retry_cancel_and_collision_safe_publication() {
     let root = tempfile::tempdir().unwrap();
     let tools = tools();

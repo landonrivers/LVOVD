@@ -69,12 +69,16 @@ globalThis.LVOVDDownloadOptions = function (notify) {
     el('profile-cards').hidden=!(video && mode==='automatic'); show('height',video && mode==='automatic'); show('audio',o.content==='audio');
     el('formats').hidden=o.content==='extras' || !c.formats.length;
     show('combined',mode==='combined'); show('video',['separate','video'].includes(mode)); show('stream',['separate','audio'].includes(mode));
-    el('times').hidden=o.content==='extras'; show('start',o.range.type==='custom'); show('end',o.range.type==='custom');
+    el('times').hidden=o.content==='extras' || Boolean(preview.playlist); show('start',o.range.type==='custom'); show('end',o.range.type==='custom');
     el('chapters').hidden=o.range.type!=='chapters';
     show('submode',checked('subs')); show('langs',checked('subs'));
     const languages=new Set([...(value('submode')==='auto'?[]:c.manualLanguages),...(value('submode')==='manual'?[]:c.autoLanguages)]);
     list('languages',[...languages].map(lang=>[lang,lang]));
     el('sponsors').hidden=!c.sponsor || o.content==='extras'; el('categories').hidden=!o.sponsor;
+    if (preview.playlist) {
+      document.getElementById('download-filename').textContent = '';
+      return;
+    }
     document.getElementById('download-start').textContent=({av:'Download Video',video:'Download Video',audio:'Download Audio',extras:'Download Extras'})[o.content];
     const stem=preview.filename.replace(/\.mp4$/i,''), names=[];
     for (const label of o.range.type==='chapters'?o.range.indexes.map(i=>' - Chapter '+(i+1)):['']) {
@@ -114,8 +118,9 @@ globalThis.LVOVDDownloadOptions = function (notify) {
     });
     el('evidence').replaceChildren(...evidence);
     el('format-count').textContent=c.totalFormats>c.formats.length ? 'Showing '+c.formats.length+' of '+c.totalFormats+' formats.' : '';
-    el('thumbnail').disabled=!c.thumbnail; el('subs').disabled=!c.manualLanguages.length && !c.autoLanguages.length;
-    el('submode').options[1].disabled=!c.manualLanguages.length; el('submode').options[2].disabled=!c.autoLanguages.length;
+    el('thumbnail').disabled=!c.thumbnail; el('subs').disabled=!p.playlist && !c.manualLanguages.length && !c.autoLanguages.length;
+    el('submode').options[1].disabled=!p.playlist && !c.manualLanguages.length;
+    el('submode').options[2].disabled=!p.playlist && !c.autoLanguages.length;
     el('range').options[2].disabled=!c.chapters.length;
     cards('profile').value=p.profile;
     updateMode(); refresh();

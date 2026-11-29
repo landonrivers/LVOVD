@@ -77,18 +77,15 @@ fn append_source(args: &mut Vec<OsString>, url: &Url) {
     args.extend(["--", url.as_str()].map(OsString::from));
 }
 
-pub(super) fn preview_args(tools: &Tools, url: &Url) -> Result<Vec<OsString>> {
+pub(super) fn preview_args(tools: &Tools, url: &Url, collections: bool) -> Result<Vec<OsString>> {
     let mut args = args(tools)?;
-    args.extend(
-        [
-            "--dump-single-json",
-            "--skip-download",
-            "--flat-playlist",
-            "--playlist-end",
-            "1",
-        ]
-        .map(Into::into),
-    );
+    args.extend(["--dump-single-json", "--skip-download"].map(Into::into));
+    if collections {
+        args.extend(["--flat-playlist", "--playlist-end"].map(Into::into));
+        args.push(super::playlist::LIMIT.to_string().into());
+    } else {
+        args.extend(["--no-playlist", "--playlist-end", "1"].map(Into::into));
+    }
     append_source(&mut args, url);
     Ok(args)
 }
@@ -117,8 +114,23 @@ pub(super) fn acquire_args(
     plan: &super::options::Plan,
     section: &super::options::Section,
     directory: &Path,
+    batch: bool,
 ) -> Result<Vec<OsString>> {
     let mut args = acquisition_base(tools)?;
+    if batch {
+        args.extend(
+            [
+                "--retries",
+                "0",
+                "--fragment-retries",
+                "0",
+                "--abort-on-unavailable-fragments",
+                "--extractor-retries",
+                "0",
+            ]
+            .map(Into::into),
+        );
+    }
     args.extend(plan.provider_args(section));
     acquisition_output(&mut args, directory, url);
     Ok(args)
@@ -166,7 +178,7 @@ pub(super) fn editor_args(
     Ok(args)
 }
 
-fn text(v: &Value, max: usize) -> Option<String> {
+pub(super) fn text(v: &Value, max: usize) -> Option<String> {
     v.as_str()
         .map(|s| {
             s.trim()
@@ -231,8 +243,25 @@ pub(super) fn filename_stem(title: &str, id: Option<&str>) -> String {
     stem
 }
 
-fn filename(title: &str, id: Option<&str>) -> String {
+pub(super) fn filename(title: &str, id: Option<&str>) -> String {
     format!("{}.mp4", filename_stem(title, id))
+}
+
+fn live(info: &Value) -> bool {
+    info["is_live"] == true
+        || matches!(
+            info["live_status"].as_str(),
+            Some("is_live" | "is_upcoming")
+        )
+}
+
+pub(super) fn restricted(info: &Value) -> bool {
+    live(info)
+        || info["has_drm"] == true
+        || matches!(
+            info["availability"].as_str(),
+            Some("private" | "premium_only" | "subscriber_only" | "needs_auth" | "unavailable")
+        )
 }
 
 pub(super) fn metadata(bytes: &[u8], url: &Url) -> Result<(DownloadPreview, Option<String>)> {
@@ -311,16 +340,7 @@ pub(super) fn metadata(bytes: &[u8], url: &Url) -> Result<(DownloadPreview, Opti
     };
     let mut choices = super::options::Choices::from_info(&info, formats);
     choices.av = possible_audio && possible_video;
-    let restriction = if info["entries"].is_array()
-        || matches!(info["_type"].as_str(), Some("playlist" | "multi_video"))
-    {
-        Some("Choose a single media URL. Playlist downloads are unavailable in this build.")
-    } else if info["is_live"] == true
-        || matches!(
-            info["live_status"].as_str(),
-            Some("is_live" | "is_upcoming")
-        )
-    {
+    let restriction = if live(&info) {
         Some("Choose a completed recording. Live or upcoming media cannot be downloaded here.")
     } else if info["has_drm"] == true
         || formats.iter().all(|f| f["has_drm"] == true)
@@ -377,21 +397,26 @@ pub(super) fn metadata(bytes: &[u8], url: &Url) -> Result<(DownloadPreview, Opti
             .rev()
             .find_map(|entry| text(&entry["url"], 8192))
     });
-    Ok((
-        DownloadPreview {
-            preview_id: Uuid::new_v4(),
-            filename: filename(&title, info["id"].as_str()),
-            title,
-            choices,
-            source,
-            profile,
-            duration: number(&info["duration"]).filter(|n| n.is_finite() && *n >= 0.0),
-            can_download: message.is_none(),
-            message: message.map(Into::into),
-            artwork: None,
-        },
-        thumbnail,
-    ))
+    let mut preview = DownloadPreview {
+        preview_id: Uuid::new_v4(),
+        filename: filename(&title, info["id"].as_str()),
+        title,
+        choices,
+        source,
+        profile,
+        duration: number(&info["duration"]).filter(|n| n.is_finite() && *n >= 0.0),
+        can_download: message.is_none(),
+        message: message.map(Into::into),
+        artwork: None,
+        playlist: None,
+    };
+    if let Some(playlist) = super::playlist::Playlist::from_info(&info, url) {
+        if restriction.is_none() {
+            playlist.apply(&mut preview);
+        }
+        preview.playlist = Some(playlist);
+    }
+    Ok((preview, thumbnail))
 }
 
 #[derive(Default)]
@@ -502,7 +527,7 @@ mod tests {
             (
                 json!({"_type":"playlist","entries":[]}),
                 false,
-                Profile::Maximum,
+                Profile::Compatible,
             ),
             (
                 json!({"formats":[{"vcodec":"h264","acodec":"aac","has_drm":true}]}),
@@ -591,8 +616,8 @@ mod tests {
         let plan = super::super::DownloadOptions::default()
             .plan(&preview)
             .unwrap();
-        let args = acquire_args(&tools, &url, &plan, &plan.sections[0], dir.path()).unwrap();
-        let preview = preview_args(&tools, &url).unwrap();
+        let args = acquire_args(&tools, &url, &plan, &plan.sections[0], dir.path(), false).unwrap();
+        let preview = preview_args(&tools, &url, true).unwrap();
         for args in [args, preview] {
             assert!(args.ends_with(&["--".into(), url.as_str().into()]));
             for flag in [

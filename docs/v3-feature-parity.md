@@ -30,11 +30,11 @@ Normal migration CI allows honest Missing/Ported/Integrated entries. The strict 
 
 Download is the initial application view. Preserve the existing JavaScript controls and defaults in Download, Local Media, History and Settings. Compact layout changes cannot remove options. Download audio conversion and strict Local Media FLAC remain distinct contracts. Extras, subtitles/languages, chapter outputs, SponsorBlock, advanced source formats, native save recovery and custom tools/plugins are explicit 8D work, not optional post-release enhancements.
 
-[8B](desktop-media-policies.md) and [8C](desktop-local-media.md) merged into staging. [8D.1](desktop-first-download.md) adds the first single-URL Download workflow. Draft PR #56 connects single-video options and Edit Source Video to the workbench. Further 8D stages cover playlists and playlist intake, History, multi-output saving and provider management. 8E completes navigation, settings, lifecycle and cutover. 8F validates packages, updates and maintenance. Stage PRs target `staging/v3-desktop`. Stable release requires the complete register and packaged acceptance. Roadmap #7 remains incomplete.
+[8B](desktop-media-policies.md) and [8C](desktop-local-media.md) merged into staging. [8D.1](desktop-first-download.md) adds the first single-URL Download workflow. Draft PR #56 connects single-video options and Edit Source Video to the workbench and adds [playlist downloads](desktop-first-download.md#8d3-playlist-downloads). Playlist intake, complete History and provider management remain part of 8D. 8E completes navigation, settings, lifecycle and cutover. 8F validates packages, updates and maintenance. Stage PRs target `staging/v3-desktop`. Stable release requires the complete register and packaged acceptance. Roadmap #7 remains incomplete.
 
 <!-- parity-table:start -->
 
-87 required entries: 28 Missing, 0 Ported, 22 Integrated, 37 Verified. These counts describe migration work, not a completion percentage.
+87 required entries: 27 Missing, 0 Ported, 23 Integrated, 37 Verified. These counts describe migration work, not a completion percentage.
 
 | Stable ID | Capability | Native location | Stage | Status |
 |---|---|---|---|---|
@@ -58,7 +58,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 | `download.metadata-extra` | Metadata JSON extra | Download / Extras | 8D | Integrated |
 | `download.subtitles` | Subtitles and captions | Download / Extras | 8D | Verified |
 | `download.sponsorblock` | SponsorBlock | Download / SponsorBlock | 8D | Verified |
-| `download.playlists` | Playlist selection | Download / Playlist | 8D | Missing |
+| `download.playlists` | Playlist selection | Download / Playlist | 8D | Integrated |
 | `download.coordination` | Source-request coordination | Download / Local Media intake | 8D | Missing |
 | `download.pacing` | Playlist acquisition pauses | Download / Playlist import | 8D | Missing |
 | `download.rejection` | Stop on source rejection | Download / Playlist import | 8D | Missing |

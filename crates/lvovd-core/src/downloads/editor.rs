@@ -71,6 +71,12 @@ impl Downloads {
     ) -> Result<EditorAcquisition> {
         let state = self.state.lock().unwrap();
         let reviewed = state.reviewed(preview_id)?;
+        if reviewed.preview.playlist.is_some() {
+            return Err(AppError::new(
+                "EDITOR_SOURCE",
+                "Preview an individual video to edit its source.",
+            ));
+        }
         if !matches!(options.content, Content::Av | Content::Video) {
             return Err(AppError::new(
                 "EDITOR_CONTENT",

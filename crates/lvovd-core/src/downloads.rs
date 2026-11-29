@@ -8,6 +8,8 @@ pub use history::HistoryPage;
 mod fixture_tests;
 mod options;
 mod outputs;
+mod playlist;
+pub use playlist::Playlist;
 mod provider;
 use crate::export::destination_id;
 pub use options::DownloadOptions;
@@ -24,7 +26,7 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
@@ -61,6 +63,8 @@ pub struct DownloadPreview {
     pub choices: Choices,
     pub message: Option<String>,
     pub artwork: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<Playlist>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -110,6 +114,8 @@ pub struct DownloadJob {
     pub error: Option<String>,
     pub saved_name: Option<String>,
     pub saved_files: Vec<SavedFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -138,6 +144,7 @@ struct Job {
     prepared: Option<Arc<Prepared>>,
     exported: Vec<(PathBuf, Seal)>,
     updated: Instant,
+    pause_before: bool,
 }
 type PreviewCell = Arc<OnceCell<Result<DownloadPreview>>>;
 struct PreviewWaiter<'a> {
@@ -353,7 +360,7 @@ impl Downloads {
                     _ = self.cancel.cancelled() => return Err(closed()),
                     result = self.source.clone().acquire_owned() => result.map_err(|_|closed())?,
                 };
-                let args = provider::preview_args(&self.tools, &url)?;
+                let args = provider::preview_args(&self.tools, &url, true)?;
                 let output = self
                     .supervisor
                     .run_provider_owned(
@@ -407,38 +414,94 @@ impl Downloads {
         destination: PathBuf,
         options: DownloadOptions,
     ) -> Result<DownloadSnapshot> {
+        self.enqueue_selected(preview_id, destination, options, Vec::new())
+    }
+    pub fn enqueue_selected(
+        self: &Arc<Self>,
+        preview_id: Uuid,
+        destination: PathBuf,
+        options: DownloadOptions,
+        entry_ids: Vec<Uuid>,
+    ) -> Result<DownloadSnapshot> {
         let directory_id = destination_id(&destination)?;
         let mut state = self.state.lock().unwrap();
         let review = state.reviewed(preview_id)?;
         let plan = options.plan(&review.preview)?;
-        if state.jobs.len() >= SNAPSHOT_ROWS {
+        let invalid_selection = || {
+            AppError::new(
+                "PLAYLIST_SELECTION",
+                "Choose up to 100 available items from the current playlist Preview.",
+            )
+        };
+        let (sources, playlist_id) = if let Some(playlist) = &review.preview.playlist {
+            if entry_ids.is_empty() || entry_ids.len() > playlist::LIMIT {
+                return Err(invalid_selection());
+            }
+            let selected: HashSet<_> = entry_ids.into_iter().collect();
+            let sources: Vec<_> = playlist
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    if !selected.contains(&entry.id) {
+                        return None;
+                    }
+                    Some((
+                        entry.source.as_ref()?.clone(),
+                        entry.title.clone(),
+                        entry.filename.clone(),
+                    ))
+                })
+                .collect();
+            if sources.len() != selected.len() {
+                return Err(invalid_selection());
+            }
+            (sources, Some(Uuid::new_v4()))
+        } else {
+            if !entry_ids.is_empty() {
+                return Err(invalid_selection());
+            }
+            (
+                vec![(
+                    review.url.clone(),
+                    review.preview.title.clone(),
+                    review.preview.filename.clone(),
+                )],
+                None,
+            )
+        };
+        if state.jobs.len() + sources.len() > SNAPSHOT_ROWS {
             return Err(AppError::new(
                 "DOWNLOAD_QUEUE_FULL",
                 "This build can display 256 recent downloads. Finish pending saves and wait for completed entries to expire, or restart after saving.",
             ));
         }
-        let job = Job {
-            view: DownloadJob {
-                job_id: Uuid::new_v4(),
-                title: review.preview.title.clone(),
-                filename: plan.review_name(),
-                destination: destination.display().to_string(),
-                status: Queued,
-                progress: None,
-                error: None,
-                saved_name: None,
-                saved_files: Vec::new(),
-            },
-            url: review.url.clone(),
-            plan,
-            destination,
-            directory_id,
-            cancel: self.cancel.child_token(),
-            prepared: None,
-            exported: Vec::new(),
-            updated: Instant::now(),
-        };
-        state.jobs.push(job);
+        for (index, (url, title, filename)) in sources.into_iter().enumerate() {
+            let mut plan = plan.clone();
+            plan.stem = filename.trim_end_matches(".mp4").to_owned();
+            state.jobs.push(Job {
+                view: DownloadJob {
+                    job_id: Uuid::new_v4(),
+                    title,
+                    filename: plan.review_name(),
+                    destination: destination.display().to_string(),
+                    status: Queued,
+                    progress: None,
+                    error: None,
+                    saved_name: None,
+                    saved_files: Vec::new(),
+                    playlist_id,
+                },
+                url,
+                plan,
+                destination: destination.clone(),
+                directory_id,
+                cancel: self.cancel.child_token(),
+                prepared: None,
+                exported: Vec::new(),
+                updated: Instant::now(),
+                pause_before: index > 0,
+            });
+        }
         if !state.worker {
             state.worker = true;
             self.tasks.spawn(self.clone().work());
@@ -455,7 +518,7 @@ impl Downloads {
     }
     async fn work(self: Arc<Self>) {
         loop {
-            let (id, url, plan, cancel) = {
+            let (id, url, plan, cancel, playlist_id, pause_before) = {
                 let mut state = self.state.lock().unwrap();
                 let next = state.jobs.iter().find(|j| j.view.status == Queued);
                 let Some(j) = next.filter(|_| !state.closing) else {
@@ -467,9 +530,23 @@ impl Downloads {
                     j.url.clone(),
                     j.plan.clone(),
                     j.cancel.clone(),
+                    j.view.playlist_id,
+                    j.pause_before,
                 )
             };
-            let prepared = self.acquire(id, url, plan, &cancel).await;
+            let prepared = async {
+                if pause_before {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(cancelled()),
+                        _ = tokio::time::sleep(playlist::courtesy_delay()) => {}
+                    }
+                }
+                self.acquire(id, url, plan, &cancel, playlist_id.is_some())
+                    .await
+            }
+            .await;
+            let stop_playlist = prepared.is_err() || cancel.is_cancelled();
             match prepared {
                 Ok(result) if !cancel.is_cancelled() => {
                     let to_save = {
@@ -500,6 +577,15 @@ impl Downloads {
                     }
                 }),
             }
+            if stop_playlist && let Some(playlist_id) = playlist_id {
+                let mut state = self.state.lock().unwrap();
+                self.stop_playlist(
+                    &mut state,
+                    playlist_id,
+                    "Playlist stopped before this item.",
+                );
+                self.publish(&mut state);
+            }
             self.expire_later(id);
         }
     }
@@ -509,6 +595,7 @@ impl Downloads {
         url: Url,
         plan: Plan,
         cancel: &CancellationToken,
+        batch: bool,
     ) -> Result<Prepared> {
         let permit = tokio::select! {
             biased;
@@ -544,7 +631,7 @@ impl Downloads {
             tokio::fs::create_dir(&task)
                 .await
                 .map_err(|_| directory_error())?;
-            let args = provider::acquire_args(&self.tools, &url, &plan, section, &task)?;
+            let args = provider::acquire_args(&self.tools, &url, &plan, section, &task, batch)?;
             let manager = self.clone();
             let mut lines = provider::ProgressLines::default();
             self.supervisor
@@ -616,7 +703,7 @@ impl Downloads {
         {
             return Ok(());
         }
-        let args = provider::preview_args(&self.tools, url)?;
+        let args = provider::preview_args(&self.tools, url, false)?;
         let output = self
             .supervisor
             .run_provider_owned(
@@ -781,6 +868,24 @@ impl Downloads {
     }
     pub fn cancel(self: &Arc<Self>, job_id: Uuid) -> Result<DownloadSnapshot> {
         let mut state = self.state.lock().unwrap();
+        let selected = state
+            .jobs
+            .iter()
+            .find(|j| j.view.job_id == job_id)
+            .ok_or_else(missing)?;
+        if let Some(playlist_id) = selected.view.playlist_id {
+            if self.stop_playlist(
+                &mut state,
+                playlist_id,
+                "Playlist cancelled before this item.",
+            ) {
+                return Ok(self.publish(&mut state));
+            }
+            return Err(AppError::new(
+                "DOWNLOAD_STATE",
+                "This playlist has already finished acquiring media.",
+            ));
+        }
         let j = state
             .jobs
             .iter_mut()
@@ -805,6 +910,28 @@ impl Downloads {
         }
         j.updated = Instant::now();
         Ok(self.publish(&mut state))
+    }
+    fn stop_playlist(self: &Arc<Self>, state: &mut State, playlist_id: Uuid, note: &str) -> bool {
+        let mut stopped = false;
+        for job in state
+            .jobs
+            .iter_mut()
+            .filter(|job| job.view.playlist_id == Some(playlist_id))
+        {
+            match job.view.status {
+                Queued => {
+                    job.view.status = Cancelled;
+                    job.view.error = Some(note.into());
+                    self.expire_later(job.view.job_id);
+                }
+                Downloading | Processing | Cancelling => job.view.status = Cancelling,
+                _ => continue,
+            }
+            job.updated = Instant::now();
+            job.cancel.cancel();
+            stopped = true;
+        }
+        stopped
     }
     pub fn exported_path(&self, job_id: Uuid) -> Result<PathBuf> {
         self.exported_file(job_id, 0)

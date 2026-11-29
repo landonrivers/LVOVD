@@ -139,14 +139,34 @@
   historyRetry.onclick = refreshHistory;
 
   const options = globalThis.LVOVDDownloadOptions(controls);
+  const playlistEntries = el('playlist-entries');
+  function selectedEntries() {
+    return [...playlistEntries.querySelectorAll('input:checked')].map(input => input.value);
+  }
+  function selectPlaylist(checked) {
+    for (const input of playlistEntries.querySelectorAll('input:not(:disabled)')) input.checked = checked;
+    controls();
+  }
+  el('playlist-all').onclick = () => selectPlaylist(true);
+  el('playlist-none').onclick = () => selectPlaylist(false);
+  playlistEntries.onchange = controls;
+
   function controls() {
+    const playlist = preview?.playlist;
+    const selected = playlist ? selectedEntries().length : 0;
     previewButton.disabled = !ready || previewing || !url.value.trim();
-    start.disabled = !ready || choosing || submitting || !destination || !(preview && (preview.choices ? options.valid() : preview.canDownload));
+    start.disabled = !ready || choosing || submitting || !destination || (playlist && !selected) ||
+      !(preview && (preview.choices ? options.valid() : preview.canDownload));
+    if (playlist) {
+      start.textContent = 'Download Selected (' + selected + ')';
+      el('playlist-count').textContent = selected + ' of ' + playlistEntries.querySelectorAll('input:not(:disabled)').length + ' selected';
+    }
     const choices = preview?.choices;
     const content = choices?.available ? options.editorSource().content : null;
     const video = content === 'av' || content === 'video';
-    edit.disabled = !ready || openingEditor || intakeBusy || !video || !choices[content];
-    editNote.textContent = !choices?.available ? '' : openingEditor || intakeBusy ? 'Local Media is adding files.' :
+    edit.hidden = Boolean(playlist);
+    edit.disabled = !ready || openingEditor || intakeBusy || !video || !choices[content] || Boolean(playlist);
+    editNote.textContent = playlist || !choices?.available ? '' : openingEditor || intakeBusy ? 'Local Media is adding files.' :
       video ? 'Edit opens the full source. Ranges, extras and SponsorBlock apply to Download.' :
       choices.av || choices.video ? 'Choose Video + Audio or Video Only to edit the source.' : 'This source has no editable video.';
     for (const button of folders) button.disabled = !ready || choosing;
@@ -172,12 +192,26 @@
   }
   function renderPreview(value) {
     preview = value;
+    const playlist = value.playlist;
     el('download-preview').hidden = false;
     el('download-title').textContent = value.title;
-    el('download-facts').textContent = [value.source, Number.isFinite(value.duration) ? time(value.duration) : 'Duration unknown',
+    el('download-facts').textContent = [value.source,
+      playlist ? 'Playlist · Formats and extras vary by item' : Number.isFinite(value.duration) ? time(value.duration) : 'Duration unknown',
       value.choices ? '' : value.profile === 'compatible' ? 'Compatible MP4' : 'Maximum Quality'].filter(Boolean).join(' · ');
     el('download-filename').textContent = value.canDownload ? value.filename : '';
     options.reset(value);
+    el('download-playlist').hidden = !playlist;
+    el('playlist-limit').hidden = !playlist?.limited;
+    playlistEntries.replaceChildren();
+    for (const [index, entry] of (playlist?.entries || []).entries()) {
+      const label = child(playlistEntries, 'label'), input = child(label, 'input');
+      input.type = 'checkbox';
+      input.value = entry.id;
+      input.checked = entry.selectable && value.choices.available;
+      input.disabled = !input.checked;
+      child(label, 'span').textContent = (index + 1) + '. ' + entry.title +
+        (Number.isFinite(entry.duration) ? ' · ' + time(entry.duration) : '') + (input.disabled ? ' · Unavailable' : '');
+    }
     const artwork = el('download-artwork');
     const hasArt = typeof value.artwork === 'string' && /^data:image\/(?:jpeg|png|webp);base64,/.test(value.artwork);
     artwork.hidden = !hasArt;
@@ -257,9 +291,13 @@
     const generation = previewGeneration;
     submitting = true; controls();
     try {
-      const snapshot = await native.call('start_download', { request: { previewId: preview.previewId, destinationId: destination.id, ...(preview.choices ? {options:options.read()} : {}) } });
+      const entryIds = preview.playlist ? selectedEntries() : null;
+      const request = { previewId: preview.previewId, destinationId: destination.id,
+        ...(preview.choices ? { options: options.read() } : {}), ...(entryIds ? { entryIds } : {}) };
+      const snapshot = await native.call('start_download', { request });
       render(snapshot);
-      if (generation === previewGeneration) message.textContent = 'Added to the download queue.';
+      if (generation === previewGeneration) message.textContent = entryIds ?
+        'Added ' + entryIds.length + (entryIds.length === 1 ? ' item' : ' items') + ' to the download queue.' : 'Added to the download queue.';
     } catch (error) { if (generation === previewGeneration) message.textContent = error.message; }
     finally { submitting = false; controls(); }
   });
@@ -351,6 +389,7 @@
       row.path.textContent = [job.savedName || job.filename, job.destination].filter(Boolean).join(' · ');
       row.failure.textContent = typeof job.error === 'string' ? job.error : job.error?.message || '';
       row.cancel.hidden = !['queued', 'downloading', 'processing'].includes(job.status);
+      row.cancel.textContent = job.playlistId ? 'Cancel Playlist' : 'Cancel';
       row.retry.hidden = job.status !== 'saveFailed';
       const files = job.savedFiles || [];
       while(row.files.options.length<files.length) {

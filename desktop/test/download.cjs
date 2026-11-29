@@ -12,6 +12,8 @@ const { captureLayout, checkDownloadDisclosures } = require('./layout.cjs');
 async function startProvider(video, ffmpeg, extraAssets = []) {
   // The extracted-ZIP harness serves a single prepared MP4 without build tools.
   const assets = new Map([['/fixture.mp4',video], ...extraAssets]);
+  assets.set('/playlist-first.mp4', video);
+  assets.set('/playlist-second.mp4', video);
   let dash;
   if (ffmpeg) {
     dash = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lvovd-dash-'));
@@ -27,6 +29,13 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
   const mediaReads = new Map();
   const waiting = new Set();
   const server = http.createServer((request, response) => {
+    if (request.method === 'GET' && request.url === '/playlist') {
+      const origin = 'http://127.0.0.1:' + server.address().port;
+      response.writeHead(200, { 'Content-Type': 'text/html' });
+      response.end('<!doctype html><title>Playlist fixture</title>' +
+        ['first', 'second'].map(item => '<video src="' + origin + '/playlist-' + item + '.mp4"></video>').join(''));
+      return;
+    }
     // Read the same observed track counts from a separate packaged-app test
     // process. This fixture listens on loopback and serves generated media only.
     if (request.method === 'GET' && request.url === '/fixture-media-reads.json') {
@@ -83,6 +92,7 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
   return {
     url: 'http://127.0.0.1:' + server.address().port + '/fixture.mp4',
+    playlist: 'http://127.0.0.1:' + server.address().port + '/playlist',
     dash: dash && 'http://127.0.0.1:' + server.address().port + '/dash/fixture.mpd',
     hold() { hold = true; },
     holdMedia() { holdMedia = true; },
@@ -95,6 +105,40 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
       if (dash) fs.rmSync(dash,{recursive:true,force:true});
     }
   };
+}
+
+async function playlistScenario(browser, provider, destination, ffprobe) {
+  const wait = (test, timeoutMsg) => browser.waitUntil(test, { timeout: 45000, timeoutMsg });
+  await browser.$('#download-url').setValue(provider.playlist);
+  await browser.$('#download-preview-button').click();
+  await wait(async () => (await browser.$$('#playlist-entries input')).length === 2, 'Playlist items did not appear');
+  await browser.$('#playlist-none').click();
+  assert.equal(await browser.$('#download-start').isEnabled(), false, 'An empty selection cannot download');
+  await browser.$('#playlist-all').click();
+  assert.equal(await browser.$('#download-start').getText(), 'Download Selected (2)');
+  assert.equal(await browser.$('#dl-times').isDisplayed(), false);
+  assert.equal(await browser.$('#dl-formats').isDisplayed(), false);
+  await browser.$('#dl-maximum-title').click();
+  assert.ok(await browser.execute(() => [...document.getElementById('dl-height').options].some(option => option.value === '360')));
+  await browser.execute(() => {
+    const height = document.getElementById('dl-height');
+    height.value = '360';
+    height.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const priorFiles = new Set(fs.readdirSync(destination));
+  await browser.$('#download-start').click();
+  await wait(async () => (await browser.$$('#download-jobs li[data-status="saved"]')).length === 2, 'Both selected items must be saved');
+  const files = fs.readdirSync(destination).filter(file => !priorFiles.has(file) && file.endsWith('.mp4'));
+  assert.equal(files.length, 2);
+  for (const file of files) {
+    const result = spawnSync(ffprobe, ['-v', 'error', '-show_entries', 'stream=codec_type,height', '-of', 'json',
+      path.join(destination, file)], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    const streams = JSON.parse(result.stdout).streams;
+    assert.deepEqual(streams.map(stream => stream.codec_type).sort(), ['audio', 'video']);
+    assert.equal(streams.find(stream => stream.codec_type === 'video').height, 360);
+  }
+  console.log('PASS native playlist selection, resolution and two verified saved videos');
 }
 
 async function downloadScenario(browser, provider, destination, ffprobe, evidence, ffmpeg, localExports) {
@@ -371,4 +415,4 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
   } finally { await competition.close(); }
 }
 
-module.exports = { downloadScenario, startProvider };
+module.exports = { downloadScenario, playlistScenario, startProvider };

@@ -20,6 +20,8 @@ pub(crate) struct StartRequest {
     preview_id: Uuid,
     destination_id: Uuid,
     #[serde(default)]
+    entry_ids: Vec<Uuid>,
+    #[serde(default)]
     options: lvovd_core::downloads::DownloadOptions,
 }
 #[derive(Deserialize)]
@@ -309,7 +311,12 @@ pub(crate) async fn start_download(
     let folder = state.destinations.capture(request.destination_id)?;
     let owner = state.downloads.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        owner.enqueue_options(request.preview_id, folder, request.options)
+        owner.enqueue_selected(
+            request.preview_id,
+            folder,
+            request.options,
+            request.entry_ids,
+        )
     })
     .await
     .map_err(|_| AppError::new("DOWNLOAD_START", "Could not add the download. Try again."))?

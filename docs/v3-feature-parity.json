@@ -1450,24 +1450,31 @@
           "start_download"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/playlist.rs",
+          "crates/lvovd-core/src/downloads.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "desktop/download-options.js",
+          "src-tauri/src/download_commands.rs"
+        ]
       },
       "tests": {
         "reference": [
           "test/options.test.js"
         ],
-        "rust": [],
-        "native": []
+        "rust": ["crates/lvovd-core/tests/downloads.rs"],
+        "native": ["desktop/test/download.cjs", "desktop/test/native.cjs"]
       },
       "acceptance": [
         "Reject invalid or oversized selections; do not probe every entry merely to display a flat Preview.",
         "With a flat playlist Preview, offer the released 2160p, 1440p, 1080p, 720p, 480p and 360p limits and honor the chosen limit for each selected item."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Exercise the maintainer-owned playlist and verify native selection, caps and saved files on all launch platforms."
     },
     {
       "id": "download.coordination",
@@ -1516,7 +1523,7 @@
         "Run overlapping workflow requests and verify only one application-controlled acquisition owns the coordinator."
       ],
       "evidence": [],
-      "remaining": "Preview, single-video Download and Edit Source Video share one remote slot. Playlist queries and playlist intake must join it in 8D.3."
+      "remaining": "Preview, single-video Download, playlist Download and Edit Source Video share one remote slot. Connect playlist intake and test contention across workflows."
     },
     {
       "id": "download.pacing",
@@ -1539,22 +1546,22 @@
       },
       "status": "Missing",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": ["crates/lvovd-core/src/downloads/playlist.rs", "crates/lvovd-core/src/downloads.rs"],
+        "native": ["desktop/downloads.js"]
       },
       "tests": {
         "reference": [
           "test/request-safety.test.js",
           "test/playlist-intake.test.js"
         ],
-        "rust": [],
-        "native": []
+        "rust": ["crates/lvovd-core/tests/downloads.rs"],
+        "native": ["desktop/test/download.cjs", "desktop/test/native.cjs"]
       },
       "acceptance": [
         "Measure injected-clock pacing and cancel a wait without starting the next acquisition."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Download batches wait a randomized 500–1,000 ms between items and can cancel during the wait. Connect playlist intake and verify pacing and cancellation on all launch platforms."
     },
     {
       "id": "download.rejection",
@@ -1577,22 +1584,22 @@
       },
       "status": "Missing",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": ["crates/lvovd-core/src/downloads/provider.rs", "crates/lvovd-core/src/downloads.rs"],
+        "native": ["desktop/downloads.js"]
       },
       "tests": {
         "reference": [
           "test/request-safety.test.js",
           "test/playlist-intake.test.js"
         ],
-        "rust": [],
+        "rust": ["crates/lvovd-core/tests/downloads.rs"],
         "native": []
       },
       "acceptance": [
         "Prior successes survive; later items remain unstarted; reported cause is no stronger than the evidence."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Download preserves earlier saves and stops remaining items after a provider rejection. Connect playlist intake and exercise rejection and cancellation in each native interface."
     },
     {
       "id": "download.failures",

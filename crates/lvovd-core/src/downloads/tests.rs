@@ -64,6 +64,7 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
             error: None,
             saved_name: None,
             saved_files: vec![],
+            playlist_id: None,
         },
         url: provider::validate_url("https://example.invalid/fixture").unwrap(),
         plan: DownloadOptions::default().plan(&preview).unwrap(),
@@ -73,6 +74,7 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         prepared: Some(result.clone()),
         exported: vec![],
         updated: Instant::now(),
+        pause_before: false,
     });
     owner
         .save(job_id, result, first.path().into(), directory_id)

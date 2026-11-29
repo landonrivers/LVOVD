@@ -370,6 +370,12 @@ pub(super) struct Plan {
 impl DownloadOptions {
     pub(super) fn plan(self, preview: &DownloadPreview) -> Result<Plan> {
         let c = &preview.choices;
+        let playlist = preview.playlist.is_some();
+        if playlist && (!self.format_ids.is_empty() || !matches!(self.range, Range::Full)) {
+            return Err(invalid(
+                "Choose automatic formats and full media for a playlist.",
+            ));
+        }
         let profile = self.profile.unwrap_or(preview.profile);
         if !c.available
             || !match self.content {
@@ -413,13 +419,14 @@ impl DownloadOptions {
             && (sub.languages.is_empty()
                 || sub.languages.len() > 80
                 || sub.languages.chars().any(char::is_control)
-                || match sub.mode {
-                    SubtitleMode::Manual => c.manual_languages.is_empty(),
-                    SubtitleMode::Auto => c.auto_languages.is_empty(),
-                    SubtitleMode::Both => {
-                        c.manual_languages.is_empty() && c.auto_languages.is_empty()
-                    }
-                })
+                || !playlist
+                    && match sub.mode {
+                        SubtitleMode::Manual => c.manual_languages.is_empty(),
+                        SubtitleMode::Auto => c.auto_languages.is_empty(),
+                        SubtitleMode::Both => {
+                            c.manual_languages.is_empty() && c.auto_languages.is_empty()
+                        }
+                    })
         {
             return Err(invalid(
                 "Choose an available caption mode and subtitle language.",

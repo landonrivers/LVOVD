@@ -5,13 +5,14 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { environment } = require('../../scripts/desktop.cjs');
-const { downloadScenario, startProvider } = require('./download.cjs');
+const { downloadScenario, playlistScenario, startProvider } = require('./download.cjs');
 const { captureLayout, checkEditorFlow } = require('./layout.cjs');
 const replay = require('./provider-replay.cjs');
 const root = path.resolve(__dirname, '../..');
 const resultDir = path.join(root, 'desktop/test-results');
 fs.mkdirSync(resultDir, { recursive: true });
 const env = environment().env;
+const playlistOnly = process.argv.includes('--playlist-only');
 const ffmpeg = env.LVOVD_DESKTOP_FFMPEG;
 assert.ok(ffmpeg, 'FFmpeg must be installed for the native playback gate');
 function generate(name, args) {
@@ -21,10 +22,10 @@ function generate(name, args) {
 }
 const video = generate('synthetic.mp4', ['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=20', '-f', 'lavfi', '-i', 'sine=frequency=500:duration=20', '-c:v', 'libx264', '-threads', '2', '-preset', 'ultrafast', '-b:v', '8M', '-minrate', '8M', '-maxrate', '8M', '-bufsize', '8M', '-x264-params', 'nal-hrd=cbr', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart']);
 assert.ok(fs.statSync(video).size > 8 * 1024 * 1024, 'video must exercise bounded range responses');
-const audio = generate('synthetic.m4a', ['-f', 'lavfi', '-i', 'sine=frequency=700:duration=4', '-c:a', 'aac']);
-const wave = generate('synthetic.wav', ['-f', 'lavfi', '-i', 'sine=frequency=900:sample_rate=44100:duration=4', '-c:a', 'pcm_s24le']);
-const tailIndex = generate('synthetic-tail-index.mp4', ['-i', video, '-c', 'copy']);
-if (process.platform === 'linux') {
+const audio = playlistOnly ? null : generate('synthetic.m4a', ['-f', 'lavfi', '-i', 'sine=frequency=700:duration=4', '-c:a', 'aac']);
+const wave = playlistOnly ? null : generate('synthetic.wav', ['-f', 'lavfi', '-i', 'sine=frequency=900:sample_rate=44100:duration=4', '-c:a', 'pcm_s24le']);
+const tailIndex = playlistOnly ? null : generate('synthetic-tail-index.mp4', ['-i', video, '-c', 'copy']);
+if (process.platform === 'linux' && !playlistOnly) {
   // A direct decode distinguishes missing codecs from custom-URI transport errors.
   const decode = spawnSync('gst-launch-1.0', ['-q', 'filesrc', `location=${video}`, '!', 'decodebin', 'name=decoded',
     'decoded.', '!', 'queue', '!', 'video/x-raw', '!', 'fakesink',
@@ -44,7 +45,7 @@ async function waitForDriver(port, child) {
   }
   throw new Error('Native driver did not become ready');
 }
-async function scenario(file, index, provider, providerReplay) {
+async function scenario(file, index, provider, providerReplay, playlist = false) {
   const port = 4455 + index, log = fs.openSync(path.join(resultDir, `native-${index}.log`), 'w');
   // Exercise the same tool discovery as a direct executable launch, without the
   // Node development wrapper's LVOVD_DESKTOP_* tool-path overrides.
@@ -68,6 +69,14 @@ async function scenario(file, index, provider, providerReplay) {
   });
   const closed = new Promise(resolve => child.once('close', resolve));
   let browser;
+  async function shutdown() {
+    await browser.execute(() => { setTimeout(() => window.__TAURI__.core.invoke('shutdown_desktop'), 100); });
+    const timeout = new AbortController();
+    try {
+      await Promise.race([closed, delay(10000, undefined, { signal: timeout.signal }).then(() => { throw new Error('Desktop shutdown timed out'); })]);
+      assert.equal(child.exitCode, 0, 'coordinated shutdown must exit successfully');
+    } finally { timeout.abort(); }
+  }
   try {
     await waitForDriver(port, child);
     const { remote } = await import('webdriverio');
@@ -75,6 +84,11 @@ async function scenario(file, index, provider, providerReplay) {
     await browser.waitUntil(async () => (await browser.$('#connection').getText()).startsWith('Desktop ·'), { timeout: 15000 });
     await browser.waitUntil(async () => (await browser.$$('#runtime span')).length === 4, { timeout: 10000, timeoutMsg: 'Bounded runtime health did not finish' });
     assert.equal(await browser.$('#desktop-download').isDisplayed(), true, 'Download must be the initial application view');
+    if (playlist) {
+      await playlistScenario(browser, provider, destination, env.LVOVD_DESKTOP_FFPROBE);
+      await shutdown();
+      return;
+    }
     if (index === 0) await downloadScenario(browser, provider, destination, env.LVOVD_DESKTOP_FFPROBE, resultDir, ffmpeg, processedFolder);
     if (providerReplay) await replay.verify(browser, providerReplay, destination, env.LVOVD_DESKTOP_FFPROBE, ffmpeg);
     await browser.$('#nav-download').click();
@@ -387,12 +401,7 @@ async function scenario(file, index, provider, providerReplay) {
     });
     assert.equal(shape, true, 'unknown command fields must be rejected');
     console.log(`PASS ${process.platform}: ${path.basename(file)} native playback, seeking, single workbench, editor controls, owned processing and saving, removal, permissions, desktop/narrow layout`);
-    await browser.execute(() => { setTimeout(() => window.__TAURI__.core.invoke('shutdown_desktop'), 100); });
-    const timeout = new AbortController();
-    try {
-      await Promise.race([closed, delay(10000, undefined, { signal: timeout.signal }).then(() => { throw new Error('Desktop shutdown timed out'); })]);
-      assert.equal(child.exitCode, 0, 'coordinated shutdown must exit successfully');
-    } finally { timeout.abort(); }
+    await shutdown();
   } catch (error) {
     if (browser) {
       console.error('Native page diagnostics:', await browser.execute(() => {
@@ -413,8 +422,10 @@ async function expectEmptyFiles(browser) {
   await browser.waitUntil(async () => (await browser.$$('#processing-file-list option')).length === 0, { timeout: 10000 });
 }
 (async () => {
-  const provider = await startProvider(video, ffmpeg);
+  const provider = await startProvider(video, playlistOnly ? undefined : ffmpeg);
   try {
+    await scenario(video, 4, provider, undefined, true);
+    if (playlistOnly) return;
     await scenario(video, 0, provider);
     const fixture = await replay.start(provider, ffmpeg);
     try { await scenario(audio, 1, undefined, fixture); }

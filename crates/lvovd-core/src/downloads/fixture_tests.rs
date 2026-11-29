@@ -204,7 +204,8 @@ async fn exported_streams_sections_and_companions_from_reviewed_formats() {
         for (index, section) in plan.sections.iter().enumerate() {
             let task = path(&format!("{scenario}-{index}"));
             std::fs::create_dir(&task).unwrap();
-            let mut args = provider::acquire_args(&tools, &url, &plan, section, &task).unwrap();
+            let mut args =
+                provider::acquire_args(&tools, &url, &plan, section, &task, false).unwrap();
             args.truncate(args.len() - 2);
             let before = sponsor_requests.load(Ordering::SeqCst);
             args.extend([
