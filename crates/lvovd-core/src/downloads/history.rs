@@ -19,6 +19,14 @@ pub struct HistoryRecord {
     pub(super) title: String,
     pub(super) saved_at: u64,
     pub(super) filenames: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) reuse: Option<HistoryRequest>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct HistoryRequest {
+    pub(super) url: String,
+    pub(super) options: super::DownloadOptions,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -276,6 +284,7 @@ mod tests {
                     title: "Fixture".into(),
                     saved_at: 1,
                     filenames: vec!["Fixture.mp4".into()],
+                    reuse: None,
                 },
                 vec![ExportReceipt {
                     path: media.clone(),
@@ -327,6 +336,13 @@ mod tests {
                 title: "Fixture".into(),
                 saved_at: 1,
                 filenames: vec!["fixture.mp4".into()],
+                reuse: Some(HistoryRequest {
+                    url: "https://example.invalid/fixture".into(),
+                    options: super::super::DownloadOptions {
+                        metadata: true,
+                        ..Default::default()
+                    },
+                }),
             },
             Vec::new(),
         );
@@ -335,6 +351,10 @@ mod tests {
         std::fs::rename(&path, root.path().join("unreadable.json")).unwrap();
         assert_eq!(history.page(20).unwrap().records.len(), 1);
         let restarted = CompletedHistory::new(path);
+        let page = restarted.page(20).unwrap();
+        let request = page.records[0].record.reuse.as_ref().unwrap();
+        assert!(request.options.metadata);
+        assert_eq!(request.url, "https://example.invalid/fixture");
         assert_eq!(
             restarted.page(20).unwrap().records[0].record.filenames,
             ["fixture.mp4"]

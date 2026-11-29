@@ -40,6 +40,6 @@
     "allow-prepare-waveform",
     "allow-cancel-editor", "allow-cancel-waveform",
     "allow-waveform-window",
-    "allow-save-result", "allow-save-results", "allow-open-result-folder"
+    "allow-save-result", "allow-save-results", "allow-open-result-folder", "allow-show-saved-result"
   ]
 }

@@ -212,6 +212,22 @@
           $('#local-media-ready').scrollIntoView({ block: 'start', behavior: 'instant' });
         });
         if (transport) {
+          for (const [key, label] of [['openSaved', 'Open File'], ['revealSaved', 'Show in Folder']]) {
+            const button = document.createElement('button');
+            button.type = 'button'; button.className = 'text-button'; button.textContent = label;
+            button.addEventListener('click', async () => {
+              const output = entries.get(id)?.snapshot.conversion?.output;
+              if (!output?.savedFilename) return;
+              try {
+                await transport.showSavedResult(collectionId, output.assetId, key === 'revealSaved');
+              } catch (error) {
+                if (!row.isConnected || entries.get(id)?.snapshot.conversion?.output?.assetId !== output.assetId) return;
+                row.saveState = { assetId: output.assetId, message: error.message };
+                renderProcessingResults();
+              }
+            });
+            row.parts.edit.before(button); row.parts[key] = button;
+          }
           row.parts.download.addEventListener('click', async event => {
             event.preventDefault();
             const output = entries.get(id)?.snapshot.conversion?.output;
@@ -219,7 +235,10 @@
             row.saving = true; row.saveState = { assetId: output.assetId, message: 'Saving…' }; renderProcessingResults();
             try {
               const filename = await transport.save(output);
-              if (row.isConnected && entries.get(id)?.snapshot.conversion?.output?.assetId === output.assetId) { row.saveState.message = filename ? `Saved ${filename}` : 'Save cancelled. Prepared result remains available.'; renderProcessingResults(); }
+              if (row.isConnected && entries.get(id)?.snapshot.conversion?.output?.assetId === output.assetId) {
+                row.saveState = filename ? null : { assetId: output.assetId, message: 'Save cancelled. Prepared result remains available.' };
+                renderProcessingResults();
+              }
             } catch (error) { if (row.isConnected && entries.get(id)?.snapshot.conversion?.output?.assetId === output.assetId) { row.saveState.message = `Save failed. ${error.message}`; renderProcessingResults(); } }
             finally { row.saving = false; }
           });
@@ -235,7 +254,9 @@
       }
       // Preserve links/focus and avoid replacing unchanged result DOM for every
       // other file's progress tick. The server-owned output is the authority.
-      if (row.saveState && row.saveState.assetId === output?.assetId) view.status = active || status === 'failed' || status === 'cancelled' ? `${view.status} · ${row.saveState.message}` : row.saveState.message;
+      const saveMessage = row.saveState?.assetId === output?.assetId && row.saveState?.message || (output?.savedFilename && `Saved ${output.savedFilename}`);
+      if (saveMessage) view.status = active || unsuccessful ? `${view.status} · ${saveMessage}` : saveMessage;
+      if (row.parts.openSaved) row.parts.openSaved.hidden = row.parts.revealSaved.hidden = !output?.savedFilename;
       const key = JSON.stringify(view);
       if (row.resultKey === key) continue;
       row.resultKey = key;
@@ -339,6 +360,12 @@
         if (allDownloads !== run || collectionId !== run.collectionId) return;
         if (!result) { note.textContent = 'Save cancelled. Prepared results remain available.'; return; }
         const saved = result.files.filter(file => file.saved).length;
+        result.files.forEach((file, index) => {
+          if (!file.saved) return;
+          const captured = outputs[index];
+          const row = [...$('#processing-results-list').children].find(node => node.dataset.processingResult === captured.id);
+          if (row?.saveState?.assetId === captured.assetId && !row.saving) row.saveState = null;
+        });
         const summary = `Saved ${saved} of ${result.files.length} files to ${result.folder}.`;
         const items = result.files.map(file => {
           const item = document.createElement('li');

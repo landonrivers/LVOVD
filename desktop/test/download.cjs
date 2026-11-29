@@ -354,6 +354,16 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
       else {
         assert.ok(savedName.endsWith('.info.json'));
         assert.equal(typeof JSON.parse(fs.readFileSync(file, 'utf8')).id, 'string');
+        const count = (await browser.$$('#download-jobs li')).length;
+        await wait(() => browser.execute(name =>
+          document.querySelector('#desktop-history-list > li')?.textContent.includes(name), savedName),
+          'Latest saved output was missing from History');
+        await browser.$('#desktop-history-list > li:first-child').$('button=Use Again').click();
+        await wait(() => browser.execute(() => document.getElementById('download-message').textContent.startsWith('Previous settings restored')),
+          'Use Again did not refresh Preview');
+        assert.equal(await browser.$('#dl-content-extras').isSelected(), true);
+        assert.equal(await browser.$('#dl-metadata').isSelected(), true);
+        assert.equal((await browser.$$('#download-jobs li')).length, count);
       }
     }
     console.log('PASS native resolution menus from 144p to 8640p, capped video to source audio and metadata-only saves');

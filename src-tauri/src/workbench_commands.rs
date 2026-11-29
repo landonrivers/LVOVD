@@ -117,6 +117,29 @@ pub(crate) struct FileReceipt {
     error: Option<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct SavedResultRequest {
+    workbench_id: Uuid,
+    result_id: Uuid,
+    reveal: bool,
+}
+
+#[tauri::command]
+pub(crate) async fn show_saved_result(
+    state: State<'_, AppState>,
+    request: SavedResultRequest,
+) -> Result<()> {
+    let owner = state.workbenches.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path =
+            owner.saved_result_file(request.workbench_id, request.result_id, request.reveal)?;
+        crate::export_actions::show(&path, request.reveal)
+    })
+    .await
+    .map_err(|_| AppError::new("EXPORT_OPEN", "Could not open the saved result."))?
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct BatchReceipt {
@@ -241,6 +264,7 @@ pub(crate) async fn save_results(
     if receipt_id.is_some() {
         *state.saved_folder.lock().unwrap() = Some(saved_folder);
     }
+    state.publish();
     Ok(Some(BatchReceipt {
         folder,
         receipt_id,
@@ -614,6 +638,7 @@ pub(crate) async fn save_result(
             "Saving ended unexpectedly. Retry saving the prepared result.",
         )
     })??;
+    state.publish();
     Ok(saved.file_name().map(|s| s.to_string_lossy().into_owned()))
 }
 

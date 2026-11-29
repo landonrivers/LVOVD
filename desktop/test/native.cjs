@@ -273,6 +273,9 @@ async function scenario(file, index, provider, providerReplay) {
         return fs.readFileSync(path.join(processedFolder, description.slice(6)));
       });
       assert.deepEqual(full.map(buffer => buffer.length), outputs.map(output => output.size));
+      await browser.waitUntil(() => browser.execute(() => [...document.querySelectorAll('[data-processing-result]')].every(row =>
+        ['Open File', 'Show in Folder'].every(label => [...row.querySelectorAll('button')].some(button =>
+          button.textContent === label && button.getClientRects().length)))), {timeout:5000});
       assert.equal(await browser.$('#processing-open-folder').isDisplayed(), true);
       if (index === 0) {
         const cancelPicker = path.join(config, 'cancel-save-picker');

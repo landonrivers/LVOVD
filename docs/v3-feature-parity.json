@@ -4794,7 +4794,7 @@
           "notes": "Save All reported 2 of 2 with matching on-disk sizes. Cancelling the next picker preserved that receipt. Replacing one result during a held picker yielded 1 of 2 with the saved filename and a per-file error. A missing destination on retry preserved the partial receipt. Retrying the second file alone added one export and preserved the first file's bytes. Open Folder rejected a replacement directory. The successful file-manager handoff remains untested on this platform."
         }
       ],
-      "remaining": "The historical native receipts cover the prior save dialog. Verify the shared output preference, changing the folder and direct Save All on all native platforms."
+      "remaining": "The historical native receipts cover the prior save dialog. Verify the shared output preference, changing the folder and direct Save All on all native platforms. Each successfully saved result now has individual Open File and Show in Folder actions. Verify these in the packaged platform workflows."
     },
     {
       "id": "media.reset",
@@ -5459,7 +5459,7 @@
         "Exclude runtime paths/URLs, thumbnails and process state; editor/import activity must not become Download History."
       ],
       "evidence": [],
-      "remaining": "Completed downloads persist after restart with their title, save time and saved filenames. Failed/cancelled records and the released source, request and failure details remain."
+      "remaining": "Completed downloads now also persist the submitted source URL and reviewed options for reuse. Failed/cancelled records, full details and legacy import remain."
     },
     {
       "id": "history.presentation",
@@ -5567,27 +5567,38 @@
         "location": "History → Download",
         "stage": "8D",
         "operations": [
-          "preview_source"
+          "list_history",
+          "preview_download"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads.rs",
+          "crates/lvovd-core/src/downloads/history.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "desktop/download-options.js"
+        ]
       },
       "tests": {
         "reference": [
           "test/history-ui.test.js",
           "test/manual-source-format.test.js"
         ],
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs"
+        ],
+        "native": [
+          "desktop/test/download.cjs"
+        ]
       },
       "acceptance": [
         "Intersect playlist URLs exactly; reselect manual format IDs and chapters; retain compatible ranges/extras with warnings."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Single-source records with a captured request can refresh Preview and restore compatible choices. Older desktop rows lack a request. Playlist restoration and packaged platform acceptance remain."
     },
     {
       "id": "history.faults",
@@ -5976,7 +5987,8 @@
           "save_copy",
           "save_outputs",
           "edit_saved_video",
-          "open_result_folder"
+          "open_result_folder",
+          "show_saved_result"
         ]
       },
       "status": "Missing",
@@ -6060,7 +6072,7 @@
           "notes": "The saved Download row exposed Open File and Show in Folder. Moving its export produced a visible error on reveal. Local Media exposed Open Folder after a full or partial Save All. Cancelling or failing a later save preserved the last confirmed folder. Requesting Open Folder after replacing that directory was rejected. The successful file-manager handoff remains untested on this platform."
         }
       ],
-      "remaining": "Edit Saved Video opens an owned copy from the selected Download output. New completed downloads have persistent per-output receipts for Open File and Show in Folder in Download History, while older filename-only rows keep unknown locations. Save Copy, bulk selection of Download companions, and native acceptance of the History actions and saved-video handoff remain. Successful folder opening in Finder and a Linux file manager still needs native acceptance."
+      "remaining": "Edit Saved Video opens an owned copy from the selected Download output. New completed downloads have persistent per-output receipts for Open File and Show in Folder in Download History, while older filename-only rows keep unknown locations. Save Copy, bulk selection of Download companions, and native acceptance of the History actions and saved-video handoff remain. Successful folder opening in Finder and a Linux file manager still needs native acceptance. Individual processed results now expose the last successfully saved copy after single or batch saving. Packaged file and folder handoffs remain to be verified."
     },
     {
       "id": "desktop.history-import",

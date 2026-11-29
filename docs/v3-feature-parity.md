@@ -34,7 +34,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 
 <!-- parity-table:start -->
 
-87 required entries: 29 Missing, 0 Ported, 21 Integrated, 37 Verified. These counts describe migration work, not a completion percentage.
+87 required entries: 28 Missing, 0 Ported, 22 Integrated, 37 Verified. These counts describe migration work, not a completion percentage.
 
 | Stable ID | Capability | Native location | Stage | Status |
 |---|---|---|---|---|
@@ -108,7 +108,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 | `history.records` | Durable terminal history | History | 8D | Missing |
 | `history.presentation` | History details and pagination | History | 8D | Integrated |
 | `history.deletion` | Delete and Clear All | History | 8D | Integrated |
-| `history.reuse` | Use Again | History → Download | 8D | Missing |
+| `history.reuse` | Use Again | History → Download | 8D | Integrated |
 | `history.faults` | Nonfatal history faults | History / Download | 8D | Integrated |
 | `runtime.health` | Runtime status and Recheck | Settings / Runtime | 8E | Missing |
 | `runtime.ytdlp-updates` | Managed yt-dlp lifecycle | Settings / Runtime | 8D | Missing |

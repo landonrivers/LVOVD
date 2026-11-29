@@ -120,6 +120,58 @@ globalThis.LVOVDDownloadOptions = function (notify) {
     cards('profile').value=p.profile;
     updateMode(); refresh();
   }
+  function restore(saved) {
+    const warnings = [], c = preview.choices;
+    const contentAvailable = saved.content === 'extras' || c[saved.content] === true;
+    if (contentAvailable) cards('content').value = saved.content;
+    else warnings.push('content mode');
+    updateMode();
+    if (saved.formatIds?.length) warnings.push('manual source formats (choose again)');
+    else if (contentAvailable && ['av','video'].includes(saved.content)) {
+      const profile = [...cards('profile')].find(card => card.value === saved.profile && !card.disabled);
+      if (profile) profile.checked = true;
+      else warnings.push('video profile');
+      refresh();
+      if (saved.maxHeight != null) {
+        if ([...el('height').options].some(opt => opt.value === String(saved.maxHeight))) el('height').value = String(saved.maxHeight);
+        else warnings.push('resolution cap');
+      }
+    }
+    if (contentAvailable && saved.content === 'audio') el('audio').value = saved.audioFormat;
+    const range = saved.range;
+    if (range?.type === 'chapters') warnings.push('chapters (choose again)');
+    if (range?.type === 'custom') {
+      if (contentAvailable && saved.content !== 'extras' && range.start >= 0 && range.end > range.start &&
+          (preview.duration == null || range.end <= preview.duration)) {
+        el('range').value = 'custom';
+        el('start').value = String(range.start);
+        el('end').value = String(range.end);
+      } else warnings.push('custom time range');
+    }
+    el('metadata').checked = saved.metadata;
+    el('thumbnail').checked = saved.thumbnail && c.thumbnail;
+    if (saved.thumbnail && !c.thumbnail) warnings.push('thumbnail');
+    if (saved.subtitles) {
+      const { mode, languages } = saved.subtitles;
+      const available = new Set([...(mode === 'auto' ? [] : c.manualLanguages), ...(mode === 'manual' ? [] : c.autoLanguages)]);
+      const wanted = languages.split(',').map(code => code.trim());
+      const matched = wanted.filter(code => available.has(code));
+      if (matched.length) {
+        el('subs').checked = true;
+        el('submode').value = mode;
+        el('langs').value = matched.join(',');
+      }
+      if (matched.length !== wanted.length) warnings.push('subtitle languages');
+    }
+    if (saved.sponsor) {
+      if (c.sponsor && contentAvailable && saved.content !== 'extras') {
+        el('sponsor').value = saved.sponsor.mode;
+        for (const input of el('categories').querySelectorAll('input')) input.checked = saved.sponsor.categories.includes(input.value);
+      } else warnings.push('SponsorBlock');
+    }
+    refresh();
+    return warnings;
+  }
   form.addEventListener('submit',event=>event.preventDefault());
   function changed(event) {
     if (!preview?.choices?.available) return;
@@ -128,5 +180,5 @@ globalThis.LVOVDDownloadOptions = function (notify) {
   }
   form.addEventListener('change',changed);
   form.addEventListener('input',event=>{ if(event.target.type==='text') changed(event); });
-  return {read,editorSource,valid,reset};
+  return {read,editorSource,valid,reset,restore};
 };

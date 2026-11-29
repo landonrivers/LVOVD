@@ -315,6 +315,36 @@ async fn foreground_jobs_preempt_analysis_and_saved_copies_are_collision_safe() 
         )
     );
     assert_eq!(std::fs::read(&destination).unwrap(), b"existing user file");
+    assert_eq!(
+        f.owner
+            .saved_result_file(f.workbench, output.result_id, false)
+            .unwrap(),
+        saved
+    );
+    let batch = f
+        .owner
+        .save_batch_result(
+            f.workbench,
+            f.owner.batch_result(f.workbench, output.result_id).unwrap(),
+            &picked,
+            lvovd_core::export::destination_id(&picked).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        f.owner
+            .saved_result_file(f.workbench, output.result_id, true)
+            .unwrap(),
+        batch
+    );
+    std::fs::rename(&batch, picked.join("moved.flac")).unwrap();
+    std::fs::write(&batch, b"replacement").unwrap();
+    assert_eq!(
+        f.owner
+            .saved_result_file(f.workbench, output.result_id, false)
+            .unwrap_err()
+            .code,
+        "EXPORT_CHANGED"
+    );
     let reader = f.owner.media_lease(output.result_id).unwrap();
     assert_eq!(reader.size(), output.size);
     let pending_save = f.owner.result(f.workbench, output.result_id).unwrap();

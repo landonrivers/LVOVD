@@ -88,7 +88,23 @@
           heading.className = 'history-record-heading';
           const title = child(heading, 'strong');
           title.textContent = record.title;
-          const remove = child(heading, 'button');
+          const actions = child(heading, 'div');
+          actions.className = 'download-job-actions';
+          if (record.reuse) {
+            const again = child(actions, 'button');
+            again.type = 'button';
+            again.className = 'text-button';
+            again.textContent = 'Use Again';
+            again.onclick = () => {
+              url.value = record.reuse.url;
+              url.focus({preventScroll: true});
+              el('download-form').scrollIntoView({block: 'start'});
+              readPreview(record.reuse.options);
+            };
+          } else {
+            child(actions, 'span').textContent = 'Source settings not recorded';
+          }
+          const remove = child(actions, 'button');
           remove.type = 'button';
           remove.className = 'text-button';
           remove.textContent = 'Delete';
@@ -173,6 +189,9 @@
   el('download-form').addEventListener('submit', async event => {
     event.preventDefault();
     if (previewButton.disabled) return;
+    readPreview();
+  });
+  async function readPreview(saved) {
     resetPreview();
     const generation = previewGeneration;
     previewing = true;
@@ -180,13 +199,19 @@
     controls();
     try {
       const value = await native.call('preview_download', { request: { url: url.value.trim() } });
-      if (generation === previewGeneration) renderPreview(value);
+      if (generation !== previewGeneration) return;
+      renderPreview(value);
+      if (saved && value.choices?.available) {
+        const warnings = options.restore(saved);
+        message.textContent = warnings.length ? 'Review these settings again: ' + warnings.join(', ') + '.' :
+          'Previous settings restored. Review before downloading.';
+      }
     } catch (error) {
       if (generation === previewGeneration) message.textContent = error.message;
     } finally {
       if (generation === previewGeneration) { previewing = false; controls(); }
     }
-  });
+  }
   function setDestination(choice) {
     destination = choice;
     globalThis.LVOVDWorkspaceTransport.setSaveDestination(choice?.id || null);

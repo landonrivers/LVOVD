@@ -12,6 +12,10 @@ This staging milestone starts at the [8C merge](https://github.com/landonrivers/
 
 Use **Delete** to remove one History entry or **Clear All** to remove all entries after confirming. Both actions remove their History shortcuts and leave the saved files on disk.
 
+**Use Again** opens a fresh Preview using the source URL recorded with the download. Review the restored choices and click Download when ready. Manual streams and chapters require a new selection. Earlier desktop records lack the source and options needed for reuse.
+
+Each saved Local Media result offers **Open File** and **Show in Folder** while the workbench is open. Save All updates the individual rows for successful files, including numbered copies. A moved or replaced file produces an error.
+
 To edit a video, select **Video + Audio** or **Video Only**, choose a profile and resolution or exact source streams, then click **Edit Source Video** beside Download. The full video opens in Local Media alongside any files already there. Its cuts start from the original timeline. Returning to the same Preview and choices reopens the retained file and its draft. The [v2.7 release](https://github.com/landonrivers/LVOVD/releases/tag/v2.7.0) remains available for playlist and History workflows.
 
 ## How the implementation fits together
@@ -37,7 +41,7 @@ The desktop Download view now builds its content, format, resolution, chapter, c
 
 Each chapter uses a private directory. Only requested file types can be published. Each saved file has its own receipt for Open File and Show in Folder. If saving fails partway, Retry Save continues with the first unpublished file. The chosen folder applies to the remaining outputs.
 
-The Rust tests compare provider flags against the released JavaScript policy and probe actual conversions from compressed audio. An offline provider fixture exercises separate streams, a custom range, ordered chapters, original audio, both caption sources, JPG and JSON. A loopback SponsorBlock fixture counts requests and FFprobe checks the marked chapters and shortened output. The native fixtures exercise metadata-only acquisition, a video with a JSON companion, and a generated DASH URL. The DASH workflow selects exact streams, downloads source audio and each audio conversion, and checks the saved codecs with FFprobe. The [feature register](v3-feature-parity.md) lists outstanding evidence for each capability. Playlist selection and playlist-to-editor intake are scheduled for 8D.3. History reuse is scheduled for 8D.4.
+The Rust tests compare provider flags against the released JavaScript policy and probe actual conversions from compressed audio. An offline provider fixture exercises separate streams, a custom range, ordered chapters, original audio, both caption sources, JPG and JSON. A loopback SponsorBlock fixture counts requests and FFprobe checks the marked chapters and shortened output. The native fixtures exercise metadata-only acquisition, a video with a JSON companion, and a generated DASH URL. The DASH workflow selects exact streams, downloads source audio and each audio conversion, and checks the saved codecs with FFprobe. The [feature register](v3-feature-parity.md) lists outstanding evidence for each capability. Playlist selection and playlist-to-editor intake are scheduled for 8D.3. Playlist History reuse follows playlist integration.
 
 Edit Source Video uses the same reviewed source choices and acquisition slot as Download. Rust reserves space in the active workbench, acquires the selected streams into owned storage, and inspects the result before adding it to Files. Download ranges, chapters, extras and SponsorBlock settings stay on the Download form. Editing needs no output folder. Cancelling the acquisition releases its temporary files and preserves earlier sources and their drafts.
 

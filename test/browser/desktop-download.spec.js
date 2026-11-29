@@ -70,7 +70,9 @@ test('Download keeps the latest preview and job revision across navigation', asy
       if (name === 'download_destination') return choices;
       if (name === 'list_history') return { records: fixture.cleared ? [] : [
         ...(fixture.completed || []),
-        ...(!fixture.deleted ? [{id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4','legacy.mp4'], accessibleFiles:[0]}] : [])
+        ...(!fixture.deleted ? [{id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4','legacy.mp4'], accessibleFiles:[0],
+          reuse:{url:'https://example.invalid/previous', options:{content:'audio', audioFormat:'flac', metadata:true,
+            range:{type:'chapters',indexes:[0]},formatIds:['retired-format']}}}] : [])
       ], hasMore: false };
       if (name === 'delete_history') { fixture.deleted = args.id === 'previous'; return; }
       if (name === 'clear_history') { fixture.cleared = true; return; }
@@ -112,6 +114,17 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await savedFile.getByRole('button', {name:'Open File'}).click();
   await savedFile.getByRole('button', {name:'Show in Folder'}).click();
   await expect(history.getByText('The saved file was moved, replaced or removed.')).toBeVisible();
+  await history.getByRole('button', {name:'Use Again'}).click();
+  await expect(page.locator('#download-url')).toHaveValue('https://example.invalid/previous');
+  await page.evaluate(() => fixture.pending['https://example.invalid/previous']('Fresh source'));
+  await expect(page.locator('#download-title')).toHaveText('Fresh source');
+  await expect(page.locator('#dl-content-audio')).toBeChecked();
+  await expect(page.locator('#dl-audio')).toHaveValue('flac');
+  await expect(page.locator('#dl-metadata')).toBeChecked();
+  await expect(page.locator('#dl-selection')).toHaveValue('automatic');
+  await expect(page.locator('#dl-range')).toHaveValue('full');
+  await expect(page.locator('#download-message')).toContainText('manual source formats (choose again), chapters (choose again)');
+  expect(await page.evaluate(() => fixture.requests.some(r => r.name === 'start_download'))).toBe(false);
   const first = 'https://example.invalid/first', second = 'https://example.invalid/second';
   const preview = page.locator('#download-preview-button');
   await page.locator('#download-url').fill(first); await preview.click();

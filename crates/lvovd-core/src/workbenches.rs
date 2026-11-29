@@ -39,6 +39,7 @@ struct Workbench {
     id: Uuid,
     revision: u64,
     sources: Vec<Source>,
+    saved: std::collections::HashMap<Uuid, SavedResult>,
     retired: Vec<Retired>,
     intake_failure: Option<AppError>,
     intake_cancel: Option<CancellationToken>,
@@ -47,6 +48,11 @@ struct Workbench {
     cancel: CancellationToken,
     touched: Instant,
     admission_epoch: Arc<AtomicU64>,
+}
+struct SavedResult {
+    result_id: Uuid,
+    path: PathBuf,
+    seal: crate::owned_file::Seal,
 }
 #[derive(Default)]
 struct Registry {
@@ -83,6 +89,7 @@ pub struct Snapshot {
     pub cleanup: Vec<Uuid>,
     pub jobs: Vec<Job>,
     pub results: Vec<Published>,
+    pub saved_results: std::collections::BTreeMap<Uuid, String>,
     pub previews: Vec<crate::analysis::State>,
     pub waveforms: Vec<crate::analysis::State>,
     pub failed_cleanup: Vec<Uuid>,
@@ -146,6 +153,7 @@ impl Workbenches {
                 id,
                 revision: 1,
                 sources: Vec::new(),
+                saved: Default::default(),
                 retired: Vec::new(),
                 intake_failure: None,
                 intake_cancel: None,
@@ -198,6 +206,9 @@ impl Workbenches {
                 .iter()
                 .filter_map(|source| self.0.processing.latest(source.asset_id))
                 .collect(),
+            saved_results: entry.saved.values().filter_map(|saved| {
+                Some((saved.result_id, saved.path.file_name()?.to_string_lossy().into_owned()))
+            }).collect(),
             previews: entry.sources.iter().map(|s| self.0.analysis.state(s.asset_id, Kind::Preview)).collect(),
             waveforms: entry.sources.iter().map(|s| self.0.analysis.state(s.asset_id, Kind::Waveform)).collect(),
             failed_cleanup: entry.retired.iter().filter(|r| r.failed).map(|r| r.id)
@@ -531,6 +542,7 @@ impl Workbenches {
         Ok(self.snapshot_locked(entry))
     }
     fn retire(&self, entry: &mut Workbench, id: Uuid) {
+        entry.saved.remove(&id);
         let lease = self.0.assets.lease(id).ok();
         let _ = self.0.assets.remove(id);
         self.0.analysis.retire(id);
@@ -840,7 +852,7 @@ impl Workbenches {
     ) -> Result<PathBuf> {
         let result_id = result.descriptor().result_id;
         let source_id = result.descriptor().source_id;
-        crate::export::save_copy_checked(result, destination, folder, || {
+        let (path, seal) = crate::export::save_copy_checked(result, destination, folder, || {
             self.result(id, result_id)?;
             if batch {
                 self.0.queue.check_batch_result(source_id, result_id)?;
@@ -857,7 +869,92 @@ impl Workbenches {
                 ));
             }
             Ok(())
-        })
+        })?;
+        let mut registry = self.0.registry.lock().unwrap();
+        if let Ok(entry) = active(&mut registry, id)
+            && entry.sources.iter().any(|s| s.asset_id == source_id)
+            && self
+                .0
+                .processing
+                .latest(source_id)
+                .is_some_and(|result| result.result_id == result_id)
+        {
+            entry.saved.insert(
+                source_id,
+                SavedResult {
+                    result_id,
+                    path: path.clone(),
+                    seal,
+                },
+            );
+            entry.revision += 1;
+        }
+        Ok(path)
+    }
+    pub fn saved_result_file(&self, id: Uuid, result_id: Uuid, reveal: bool) -> Result<PathBuf> {
+        let result = self.result(id, result_id)?;
+        let (path, seal) = {
+            let mut registry = self.0.registry.lock().unwrap();
+            let saved = active(&mut registry, id)?
+                .saved
+                .get(&result.descriptor().source_id)
+                .filter(|saved| saved.result_id == result_id)
+                .ok_or_else(|| AppError::new("RESULT_UNSAVED", "Save this result first."))?;
+            (saved.path.clone(), saved.seal.clone())
+        };
+        seal.check(&path).map_err(|_| {
+            AppError::new(
+                "EXPORT_CHANGED",
+                "The saved file was moved, replaced or removed.",
+            )
+        })?;
+        // An unchanged original can carry an arbitrary filename extension.
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !reveal
+            && !matches!(
+                extension.as_str(),
+                "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "mkv"
+                    | "webm"
+                    | "avi"
+                    | "wmv"
+                    | "flv"
+                    | "mpeg"
+                    | "mpg"
+                    | "ts"
+                    | "m2ts"
+                    | "ogv"
+                    | "3gp"
+                    | "3g2"
+                    | "mp3"
+                    | "m4a"
+                    | "mka"
+                    | "aac"
+                    | "flac"
+                    | "opus"
+                    | "ogg"
+                    | "oga"
+                    | "wav"
+                    | "aif"
+                    | "aiff"
+                    | "alac"
+                    | "ac3"
+                    | "weba"
+                    | "m4b"
+            )
+        {
+            return Err(AppError::new(
+                "EXPORT_TYPE",
+                "Use Show in Folder to choose a player for this file type.",
+            ));
+        }
+        Ok(path)
     }
 }
 

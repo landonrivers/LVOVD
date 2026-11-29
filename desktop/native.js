@@ -4,6 +4,7 @@
   const allowed = new Set(['desktop_handshake', 'prepare_editor', 'save_result', 'save_results', 'prepare_waveform', 'cancel_editor', 'cancel_waveform', 'waveform_window', 'runtime_health', 'create_workbench', 'list_workbenches', 'subscribe_workbench', 'acknowledge_workbench', 'review_render', 'review_conversion', 'review_processing', 'queue_processing', 'cancel_processing', 'discard_workbench', 'cleanup_workbench', 'cancel_intake', 'pick_source', 'remove_source', 'shutdown_desktop']);
   let connectionGeneration = 0, disposeCurrent = () => {};
   allowed.add('open_result_folder');
+  allowed.add('show_saved_result');
   allowed.add('edit_download_source');
   allowed.add('edit_saved_video');
   allowed.add('list_history');

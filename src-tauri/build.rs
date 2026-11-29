@@ -40,6 +40,7 @@ fn main() {
             "save_result",
             "save_results",
             "open_result_folder",
+            "show_saved_result",
             "prepare_waveform",
             "cancel_editor",
             "cancel_waveform",

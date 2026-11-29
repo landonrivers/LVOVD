@@ -26,6 +26,7 @@
         const editor = value.editors.find(p => p.sourceId === id) || { eligible: false };
         const job = jobs.find(j => j.sourceId === id), result = value.results.find(r => r.sourceId === id);
         const output = result && { ...result, assetId: result.resultId, planKey: result.review.key, processingSnapshot: result.review,
+          savedFilename: value.savedResults?.[result.resultId],
           downloadUrl: native.mediaUrl(result.resultId), playbackUrl: result.mime ? native.mediaUrl(result.resultId) : null };
         const duration = job?.durationSeconds || job?.result?.review?.output?.durationSeconds || result?.review?.output?.durationSeconds || editor.durationSeconds;
         const progress = job?.progress;
@@ -157,6 +158,7 @@
     },
     setSaveDestination(id) { destinationId = id; },
     openFolder(workbenchId, receiptId) { return native.call('open_result_folder', { request: { workbenchId, receiptId } }); },
+    showSavedResult(workbenchId, resultId, reveal) { return native.call('show_saved_result', { request: { workbenchId, resultId, reveal } }); },
     preview(output) {
       root.document.dispatchEvent(new CustomEvent('lvovd:preview-result', { detail: { url: output.playbackUrl, name: output.filename, audio: !output.inspection?.video } }));
     },

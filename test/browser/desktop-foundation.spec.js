@@ -63,6 +63,8 @@ async function setup(page, bridge = true, retired = false) {
           }); });
         }
         if (command === 'save_result') return new Promise(resolve => { fixture.saveRequest = args.request; fixture.resolveSave = resolve; });
+        if (command === 'show_saved_result') { fixture.showRequest = args.request; return; }
+        if (command === 'save_results') return new Promise(resolve => { fixture.resolveBatch = resolve; });
         if (command === 'cleanup_workbench') return new Promise(resolve => { fixture.resolveCleanup = () => { fixture.retired=false; resolve(null); }; });
         throw new Error('Unexpected command: ' + command);
       }
@@ -237,15 +239,44 @@ test('desktop save status survives updates and late receipts cannot relabel a re
   expect(await page.evaluate(() => fixture.saveRequest.destinationId)).toBe('40000000-0000-4000-8000-000000000001');
   await page.evaluate(() => { window.fixture.sources[0].name='Updated source label'; window.fixture.snapshot(2,[0,1],[],null,{results:[window.fixture.result]}); });
   await expect(row.locator('[data-result="status"]')).toHaveText('Saving…');
-  await page.evaluate(() => window.fixture.resolveSave('Synthetic (1).wav'));
+  await page.evaluate(ids => {
+    fixture.snapshot(2,[0,1],[],null,{results:[fixture.result],savedResults:{[ids[2]]:'Synthetic (1).wav'}});
+    fixture.resolveSave('Synthetic (1).wav');
+  },ids);
   await expect(row.locator('[data-result="status"]')).toHaveText('Saved Synthetic (1).wav');
+  for (const [label, reveal] of [['Open File',false], ['Show in Folder',true]]) {
+    await row.getByRole('button',{name:label}).click();
+    expect(await page.evaluate(() => fixture.showRequest)).toEqual({workbenchId:'20000000-0000-4000-8000-000000000001',resultId:ids[2],reveal});
+  }
   await row.locator('[data-result="download"]').click();
   await page.evaluate(() => { window.fixture.result={...window.fixture.result,resultId:'30000000-0000-4000-8000-000000000001',filename:'Replacement.wav'};window.fixture.snapshot(3,[0,1],[],null,{results:[window.fixture.result]}); });
   await expect(row.locator('[data-result="name"]')).toHaveText('Replacement.wav');
+  await expect(row.getByRole('button',{name:'Open File'})).toBeHidden();
   await page.evaluate(() => window.fixture.resolveSave('obsolete.wav'));
   await expect(row.locator('[data-result="status"]')).not.toContainText('obsolete');
   await expect(row.locator('[data-result="status"]')).not.toContainText('Saving');
   expect(errors).toEqual([]);
+});
+
+test('Save All gives each successful result its own saved file actions', async ({page}) => {
+  await setup(page);
+  await page.evaluate(ids => {
+    LVOVDWorkspaceTransport.setSaveDestination('40000000-0000-4000-8000-000000000001');
+    fixture.outputs = ids.slice(0,2).map((id,i) => ({sourceId:id,resultId:id,filename:'Clip.wav',size:100,review:{},inspection:{format:'wav'}}));
+    fixture.snapshot(1,[0,1],[],null,{results:fixture.outputs});
+  },ids);
+  const rows = page.locator('[data-processing-result]');
+  await expect(rows.getByRole('button',{name:'Open File'})).toHaveCount(0);
+  await page.getByRole('button',{name:'Save All (2)'}).click();
+  await page.evaluate(ids => {
+    fixture.snapshot(2,[0,1],[],null,{results:fixture.outputs,savedResults:{[ids[0]]:'Clip.wav',[ids[1]]:'Clip (1).wav'}});
+    fixture.resolveBatch({folder:'/output',receiptId:ids[2],files:[{filename:'Clip.wav',saved:true},{filename:'Clip (1).wav',saved:true}]});
+  },ids);
+  await expect(rows.locator('[data-result="status"]')).toHaveText(['Saved Clip.wav','Saved Clip (1).wav']);
+  await rows.nth(0).getByRole('button',{name:'Open File'}).click();
+  expect(await page.evaluate(() => fixture.showRequest.resultId)).toBe(ids[0]);
+  await rows.nth(1).getByRole('button',{name:'Show in Folder'}).click();
+  expect(await page.evaluate(() => fixture.showRequest.resultId)).toBe(ids[1]);
 });
 
 test('retired native work is cleanup only and its late reply cannot replace the active workbench', async ({ page }) => {

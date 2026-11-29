@@ -709,6 +709,13 @@ impl Downloads {
                     history::HistoryRecord {
                         id,
                         title: job.view.title.clone(),
+                        reuse: Some(history::HistoryRequest {
+                            url: job.url.as_str().to_owned(),
+                            options: DownloadOptions {
+                                profile: Some(job.plan.profile),
+                                ..job.plan.options.clone()
+                            },
+                        }),
                         saved_at: SystemTime::UNIX_EPOCH
                             .elapsed()
                             .unwrap_or_default()

@@ -23,7 +23,7 @@ pub fn destination_id(path: &Path) -> Result<(u64, u64)> {
 }
 
 pub fn save_copy(result: OutputLease, destination: &Path) -> Result<PathBuf> {
-    save_copy_checked(result, destination, None, || Ok(()))
+    save_copy_checked(result, destination, None, || Ok(())).map(|(path, _)| path)
 }
 
 pub(crate) fn save_copy_checked(
@@ -31,7 +31,7 @@ pub(crate) fn save_copy_checked(
     destination: &Path,
     selected_folder: Option<(u64, u64)>,
     mut current: impl FnMut() -> Result<()>,
-) -> Result<PathBuf> {
+) -> Result<(PathBuf, crate::owned_file::Seal)> {
     let folder = destination.parent().ok_or_else(save_error)?;
     let identity = match selected_folder {
         Some(identity) => identity,
@@ -64,7 +64,6 @@ pub(crate) fn save_copy_checked(
         },
         check_current,
     )
-    .map(|(path, _)| path)
 }
 
 fn save_error() -> AppError {
