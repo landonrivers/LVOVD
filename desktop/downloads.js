@@ -26,7 +26,10 @@
       choices.av || choices.video ? 'Choose Video + Audio or Video Only to edit the source.' : 'This source has no editable video.';
     for (const button of folders) button.disabled = !ready || choosing;
     for (const id of ['settings-folder', 'download-folder']) el(id).textContent = destination?.path || 'Choose a folder';
-    for (const row of rows.values()) row.retry.disabled = !destination || choosing || row.pending;
+    for (const row of rows.values()) {
+      row.retry.disabled = !destination || choosing || row.pending;
+      row.edit.disabled = !ready || openingEditor || intakeBusy;
+    }
   }
   function resetPreview() {
     previewGeneration++;
@@ -90,6 +93,11 @@
     intakeBusy = Boolean(event.detail.nativeImporting);
     controls();
   });
+  function revealLocalMedia() {
+    const local = el('desktop-local');
+    local.focus({ preventScroll: true });
+    local.scrollIntoView({ block: 'start' });
+  }
   edit.addEventListener('click', async () => {
     if (edit.disabled) return;
     const generation = previewGeneration, previewId = preview.previewId;
@@ -99,9 +107,7 @@
       // Let button activation finish before moving keyboard focus to Local Media.
       await Promise.resolve();
       if (generation !== previewGeneration) return;
-      const local = el('desktop-local');
-      local.focus({ preventScroll: true });
-      local.scrollIntoView({ block: 'start' });
+      revealLocalMedia();
       await globalThis.LVOVDLocalWorkspace.openDownloadSource(previewId, selection, () => generation === previewGeneration);
     } catch (error) {
       if (generation === previewGeneration) message.textContent = error.message;
@@ -158,7 +164,25 @@
     }
     row.files = child(actions,'select');
     row.files.setAttribute('aria-label','Saved output');
-    row.files.addEventListener('change',()=>{ row.path.textContent=row.files.selectedOptions[0]?.dataset.path || ''; });
+    row.files.addEventListener('change', () => {
+      row.path.textContent = row.files.selectedOptions[0]?.dataset.path || '';
+      row.edit.hidden = row.files.selectedOptions[0]?.dataset.video !== 'true';
+    });
+    row.edit = child(actions, 'button');
+    row.edit.type = 'button'; row.edit.textContent = 'Edit Saved Video'; row.edit.className = 'text-button';
+    row.edit.addEventListener('click', async () => {
+      if (row.edit.hidden || row.edit.disabled) return;
+      const index = row.files.selectedIndex;
+      const isCurrent = () => row.li.isConnected && row.files.selectedIndex === index;
+      openingEditor = true; controls();
+      row.note.textContent = '';
+      try {
+        revealLocalMedia();
+        await globalThis.LVOVDLocalWorkspace.openSavedVideo(id, index, isCurrent);
+      } catch (error) {
+        if (isCurrent()) row.note.textContent = error.message;
+      } finally { openingEditor = false; controls(); }
+    });
     return row;
   }
   function render(snapshot) {
@@ -192,10 +216,13 @@
         const index=row.files.options.length;
         const file=files[index], option=new Option(file.name,String(index));
         option.dataset.path=file.name+' · '+file.folder;
+        option.dataset.video=String(file.video === true);
         row.files.add(option);
       }
       if (files.length) row.path.textContent=row.files.selectedOptions[0]?.dataset.path || '';
       row.files.hidden=files.length<2;
+      row.edit.hidden = row.files.selectedOptions[0]?.dataset.video !== 'true';
+      row.edit.disabled = !ready || openingEditor || intakeBusy;
       row.open.hidden = row.reveal.hidden = job.status !== 'saved' && !files.length;
       row.retry.disabled = !destination || choosing || row.pending;
     }

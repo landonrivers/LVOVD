@@ -88,6 +88,12 @@ use DownloadStatus::*;
 pub struct SavedFile {
     pub name: String,
     pub folder: String,
+    pub video: bool,
+}
+
+pub struct SavedVideo {
+    pub(crate) path: PathBuf,
+    pub(crate) seal: Seal,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -622,6 +628,7 @@ impl Downloads {
             .map_or(0, |j| j.exported.len());
         for index in already_saved..result.files.len() {
             let result = result.clone();
+            let mp4 = result.files[index].suffix == "mp4";
             let target = target.join(&result.files[index].name);
             let receipt = tokio::task::spawn_blocking(move || {
                 let item = &result.files[index];
@@ -651,6 +658,10 @@ impl Downloads {
                     job.view.saved_files.push(SavedFile {
                         name,
                         folder: job.view.destination.clone(),
+                        video: matches!(
+                            job.plan.options.content,
+                            options::Content::Av | options::Content::Video
+                        ) && mp4,
                     });
                     job.exported.push((path, seal));
                 }),
@@ -731,6 +742,25 @@ impl Downloads {
     }
     pub fn exported_path(&self, job_id: Uuid) -> Result<PathBuf> {
         self.exported_file(job_id, 0)
+    }
+    pub fn saved_video(&self, job_id: Uuid, index: usize) -> Result<SavedVideo> {
+        let state = self.state.lock().unwrap();
+        let job = state
+            .jobs
+            .iter()
+            .find(|j| j.view.job_id == job_id)
+            .ok_or_else(missing)?;
+        let (path, seal) = job.exported.get(index).ok_or_else(missing)?;
+        if !job.view.saved_files[index].video {
+            return Err(AppError::new(
+                "EXPORT_NOT_VIDEO",
+                "Choose a saved video to edit.",
+            ));
+        }
+        Ok(SavedVideo {
+            path: path.clone(),
+            seal: seal.clone(),
+        })
     }
     pub fn exported_file(&self, job_id: Uuid, index: usize) -> Result<PathBuf> {
         let state = self.state.lock().unwrap();

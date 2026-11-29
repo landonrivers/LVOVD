@@ -97,6 +97,13 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         b"existing"
     );
     let snapshot = owner.snapshot();
+    let video = owner.saved_video(job_id, 0).unwrap();
+    assert_eq!(video.path, first.path().join("Fixture.mp4"));
+    assert!(video.seal.open(&video.path).is_ok());
+    assert!(owner.saved_video(job_id, 1).is_err());
+    std::fs::rename(&video.path, first.path().join("moved.mp4")).unwrap();
+    std::fs::write(&video.path, b"replacement").unwrap();
+    assert!(video.seal.open(&video.path).is_err());
     assert_eq!(
         snapshot.jobs[0].saved_files[0].folder,
         first.path().display().to_string()

@@ -67,7 +67,9 @@ test('Download keeps the latest preview and job revision across navigation', asy
       if (name === 'download_destination') return choices;
       if (name === 'choose_download_destination') return { id: 'second', path: '/second' };
       if (name === 'subscribe_downloads') {
-        fixture.snapshot = (revision, status, progress) => args.channel.onmessage({ connectionId: 'new', snapshot: { revision, jobs: [{ ...job, status, progress }] } });
+        fixture.snapshot = (revision, status, progress) => args.channel.onmessage({ connectionId: 'new', snapshot: { revision, jobs: [{ ...job, status, progress,
+          savedFiles: status === 'saved' ? [{name:'video.mp4', folder:'/first', video:true}, {name:'video.info.json', folder:'/first', video:false}] : []
+        }] } });
         return { connectionId: 'new', snapshot: { revision: 0, jobs: [] } };
       }
       if (name === 'preview_download') return new Promise(resolve => {
@@ -133,7 +135,19 @@ test('Download keeps the latest preview and job revision across navigation', asy
   const commands = await page.evaluate(() => fixture.requests.filter(r => ['start_download', 'reveal_download'].includes(r.name)));
   expect(commands).toHaveLength(2);
   expect(commands[0]).toMatchObject({ name:'start_download', request:{ previewId:'<img src=x>', destinationId:'first', options:{ content:'video', maxHeight:360 } } });
-  expect(commands[1]).toEqual({ name:'reveal_download', request:{ jobId:'job-one' } });
+  expect(commands[1]).toEqual({ name:'reveal_download', request:{ jobId:'job-one', index:0 } });
+  const editSaved = page.getByRole('button', {name:'Edit Saved Video'});
+  const outputs = page.getByRole('combobox', {name:'Saved output'});
+  await outputs.selectOption('1');
+  await expect(editSaved).toBeHidden();
+  await outputs.selectOption('0');
+  await page.evaluate(() => {
+    window.LVOVDLocalWorkspace = { openSavedVideo(jobId, index) { fixture.savedEdit = {jobId, index}; } };
+  });
+  await editSaved.click();
+  await expect(page.locator('#desktop-local')).toBeFocused();
+  expect(await page.evaluate(() => fixture.savedEdit)).toEqual({jobId:'job-one', index:0});
+  await page.locator('#nav-download').click();
   const edit = page.getByRole('button', {name:'Edit Source Video'});
   await page.locator('#dl-content-audio').check();
   await expect(edit).toBeDisabled();

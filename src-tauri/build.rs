@@ -24,6 +24,7 @@ fn main() {
             "choose_download_destination",
             "preview_download",
             "edit_download_source",
+            "edit_saved_video",
             "cancel_edit_download_source",
             "start_download",
             "cancel_download",

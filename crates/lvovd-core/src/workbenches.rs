@@ -5,7 +5,7 @@ use crate::{
     analysis::{Analysis, Kind},
     assets::{Asset, Assets, Source},
     capabilities::CapabilityDiscovery,
-    downloads::{Downloads, EditorAcquisition},
+    downloads::{Downloads, EditorAcquisition, SavedVideo},
     media::{Library, Reader},
     process::CancellationToken,
     processing_operation::{Admission, Processing, Published, ReviewRequest},
@@ -99,6 +99,7 @@ pub struct Intake {
 enum IntakeFile {
     Local(PathBuf),
     Download(Arc<Downloads>, Box<EditorAcquisition>),
+    Saved(SavedVideo),
 }
 
 impl Workbenches {
@@ -256,13 +257,25 @@ impl Workbenches {
         downloads: Arc<Downloads>,
         acquisition: EditorAcquisition,
     ) -> Result<(Uuid, Snapshot)> {
-        let intake = self
-            .start_intake(
-                id,
-                vec![IntakeFile::Download(downloads, Box::new(acquisition))],
-                Some(operation_id),
-            )
-            .await?;
+        self.edit_intake(
+            id,
+            IntakeFile::Download(downloads, Box::new(acquisition)),
+            Some(operation_id),
+        )
+        .await
+    }
+
+    pub async fn edit_saved_video(&self, id: Uuid, video: SavedVideo) -> Result<(Uuid, Snapshot)> {
+        self.edit_intake(id, IntakeFile::Saved(video), None).await
+    }
+
+    async fn edit_intake(
+        &self,
+        id: Uuid,
+        file: IntakeFile,
+        operation_id: Option<Uuid>,
+    ) -> Result<(Uuid, Snapshot)> {
+        let intake = self.start_intake(id, vec![file], operation_id).await?;
         if let Some(error) = intake.failure {
             return Err(error);
         }
@@ -359,6 +372,12 @@ impl Workbenches {
                     self.0
                         .assets
                         .acquire_source(&downloads, &acquisition, &self.0.ffprobe, &cancel)
+                        .await
+                }
+                IntakeFile::Saved(video) => {
+                    self.0
+                        .assets
+                        .import_saved_video(video, &self.0.ffprobe, &cancel)
                         .await
                 }
             };

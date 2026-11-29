@@ -5940,6 +5940,7 @@
           "reveal_export",
           "save_copy",
           "save_outputs",
+          "edit_saved_video",
           "open_result_folder"
         ]
       },
@@ -6024,7 +6025,7 @@
           "notes": "The saved Download row exposed Open File and Show in Folder. Moving its export produced a visible error on reveal. Local Media exposed Open Folder after a full or partial Save All. Cancelling or failing a later save preserved the last confirmed folder. Requesting Open Folder after replacing that directory was rejected. The successful file-manager handoff remains untested on this platform."
         }
       ],
-      "remaining": "Save Copy, the persistent saved-export catalog and bulk selection of Download companions remain. Successful folder opening in Finder and a Linux file manager still needs native acceptance."
+      "remaining": "Edit Saved Video opens an owned copy from the selected Download output. Save Copy, the persistent saved-export catalog, bulk selection of Download companions, and native acceptance of the saved-video handoff remain. Successful folder opening in Finder and a Linux file manager still needs native acceptance."
     },
     {
       "id": "desktop.history-import",

@@ -476,20 +476,29 @@
     }).catch(error => { refreshRecovery(); throw error; }).finally(() => { collectionPromise = null; });
     return collectionPromise;
   }
-  async function openDownloadSource(previewId, options, previewIsCurrent) {
+  function openDownloadSource(previewId, options, previewIsCurrent) {
+    // Exact stream IDs override the automatic profile and height.
+    const streams = options.formatIds.length ? { ids: options.formatIds } : { profile: options.profile, height: options.maxHeight };
+    const key = JSON.stringify([previewId, options.content, streams]);
+    return openEditorIntake(key, previewIsCurrent, workbenchId => transport.editDownloadSource({
+      workbenchId, operationId: root.crypto.randomUUID(), previewId, options
+    }));
+  }
+  function openSavedVideo(jobId, index, isCurrent) {
+    return openEditorIntake(JSON.stringify([jobId, index]), isCurrent, workbenchId =>
+      transport.editSavedVideo({ workbenchId, jobId, index }));
+  }
+  async function openEditorIntake(key, isCurrent, importSource) {
     let owner = collectionId, selection = generation;
     try {
       owner = await ensureCollection();
-      if (!previewIsCurrent()) return;
+      if (!isCurrent()) return;
       selection = generation;
-      // Exact stream IDs override the automatic profile and height.
-      const streams = options.formatIds.length ? { ids: options.formatIds } : { profile: options.profile, height: options.maxHeight };
-      const key = JSON.stringify([previewId, options.content, streams]);
       let sourceId = [...acquiredPreviews].find(([, value]) => value === key)?.[0];
       if (!sourceId) {
         if (nativeImporting) throw new Error('Wait for the current intake to finish.');
         if (entries.size >= limits.maxEntries) throw new Error('Remove a file from Local Media to make room for this source.');
-        const result = await transport.editDownloadSource({ workbenchId: owner, operationId: root.crypto.randomUUID(), previewId, options });
+        const result = await importSource(owner);
         if (collectionId !== owner || !result.collection) return;
         acceptCollection(result.collection);
         sourceId = result.sourceId;
@@ -497,7 +506,7 @@
         if (!entries.has(sourceId) || removedIds.has(sourceId)) return;
         acquiredPreviews.set(sourceId, key);
       }
-      if (!previewIsCurrent() || (selection !== generation && workspaceId !== sourceId)) return;
+      if (!isCurrent() || (selection !== generation && workspaceId !== sourceId)) return;
       const section = $('#desktop-local');
       if (section.hidden || ![section, $('#native-intake-cancel'), document.body].includes(document.activeElement)) return;
       selectEntry(sourceId);
@@ -505,7 +514,7 @@
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: 'start' });
     } catch (error) {
-      if (collectionId === owner && previewIsCurrent() && selection === generation) message(error.message, true);
+      if (collectionId === owner && isCurrent() && selection === generation) message(error.message, true);
       throw error;
     }
   }
@@ -1299,7 +1308,7 @@
   });
   document.addEventListener('lvovd:workspace-import-playlist', event => importPlaylist(event.detail));
   document.addEventListener('lvovd:workspace-acquire-url', event => acquire(event.detail));
-  root.LVOVDLocalWorkspace = { accept, openDownloadSource, profileState() { saveSelected(); return profile?.state() || null; },
+  root.LVOVDLocalWorkspace = { accept, openDownloadSource, openSavedVideo, profileState() { saveSelected(); return profile?.state() || null; },
     collectionState() { saveSelected(); return { collectionId, selectedId: workspaceId, entries: [...entries.values()].map(entry => ({ ...entry.profile?.state(), workspace: structuredClone(entry.snapshot) })), jobs: structuredClone(jobs), limits: structuredClone(limits), intake: structuredClone(intakeBatch) }; } };
   publish();
   if (transport) transport.ready.then(ensureCollection).then(refreshRecovery).catch(error => message(error.message, true));

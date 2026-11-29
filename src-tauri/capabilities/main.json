@@ -11,6 +11,7 @@
     "allow-choose-download-destination",
     "allow-preview-download",
     "allow-edit-download-source",
+    "allow-edit-saved-video",
     "allow-cancel-edit-download-source",
     "allow-start-download",
     "allow-cancel-download",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-edit-saved-video"
+description = "Enables the edit_saved_video command without any pre-configured scope."
+commands.allow = ["edit_saved_video"]
+
+[[permission]]
+identifier = "deny-edit-saved-video"
+description = "Denies the edit_saved_video command without any pre-configured scope."
+commands.deny = ["edit_saved_video"]

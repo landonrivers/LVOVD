@@ -3,7 +3,7 @@
 use crate::{AppError, Result};
 use std::{fs::File, path::Path, time::SystemTime};
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Seal {
     identity: (u64, u64),
     length: u64,
@@ -34,6 +34,9 @@ pub(crate) fn directory_identity(path: &Path) -> Result<(u64, u64)> {
 }
 impl Seal {
     pub(crate) fn capture(path: &Path) -> Result<Self> {
+        Ok(Self::read(path)?.1)
+    }
+    fn read(path: &Path) -> Result<(File, Self)> {
         let entry = std::fs::symlink_metadata(path).map_err(|_| changed())?;
         #[cfg(windows)]
         {
@@ -46,8 +49,12 @@ impl Seal {
             return Err(changed());
         }
         let file = File::open(path).map_err(|_| changed())?;
+        let seal = Self::from_file(&file)?;
+        Ok((file, seal))
+    }
+    fn from_file(file: &File) -> Result<Self> {
         let metadata = file.metadata().map_err(|_| changed())?;
-        let (identity, links) = identity(&file)?;
+        let (identity, links) = identity(file)?;
         if !metadata.is_file() || links != 1 {
             return Err(changed());
         }
@@ -59,6 +66,19 @@ impl Seal {
     }
     pub(crate) fn check(&self, path: &Path) -> Result<()> {
         if Self::capture(path)? != *self {
+            return Err(changed());
+        }
+        Ok(())
+    }
+    pub(crate) fn open(&self, path: &Path) -> Result<File> {
+        let (file, seal) = Self::read(path)?;
+        if seal != *self {
+            return Err(changed());
+        }
+        Ok(file)
+    }
+    pub(crate) fn check_file(&self, file: &File) -> Result<()> {
+        if Self::from_file(file)? != *self {
             return Err(changed());
         }
         Ok(())

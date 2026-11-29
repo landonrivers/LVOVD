@@ -139,6 +139,11 @@
       const result = await native.call('edit_download_source', { request });
       return { sourceId: result.sourceId, collection: projection(result.snapshot, epoch) };
     },
+    async editSavedVideo(request) {
+      const epoch = connection;
+      const result = await native.call('edit_saved_video', { request });
+      return { sourceId: result.sourceId, collection: projection(result.snapshot, epoch) };
+    },
     async save(output) {
       return native.call('save_result', { request: { workbenchId: active, resultId: output.assetId } });
     },

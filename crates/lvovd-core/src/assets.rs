@@ -1,6 +1,8 @@
 use crate::{
     AppError, Result,
+    downloads::SavedVideo,
     inspection::{self, Inspection},
+    owned_file::Seal,
     process::CancellationToken,
 };
 use serde::Serialize;
@@ -274,6 +276,25 @@ impl Assets {
         ffprobe: &Path,
         parent_cancel: &CancellationToken,
     ) -> Result<Source> {
+        self.import_path(selected.to_owned(), None, ffprobe, parent_cancel)
+            .await
+    }
+    pub(crate) async fn import_saved_video(
+        &self,
+        saved: SavedVideo,
+        ffprobe: &Path,
+        parent_cancel: &CancellationToken,
+    ) -> Result<Source> {
+        self.import_path(saved.path, Some(saved.seal), ffprobe, parent_cancel)
+            .await
+    }
+    async fn import_path(
+        &self,
+        selected: PathBuf,
+        receipt: Option<Seal>,
+        ffprobe: &Path,
+        parent_cancel: &CancellationToken,
+    ) -> Result<Source> {
         let admission = self.intake.clone().try_lock_owned().map_err(|_| {
             AppError::new(
                 "INTAKE_BUSY",
@@ -283,7 +304,6 @@ impl Assets {
         let cancel = parent_cancel.child_token();
         let _cancel_on_drop = cancel.clone().drop_guard();
         let owned = self.clone();
-        let selected = selected.to_owned();
         let ffprobe = ffprobe.to_owned();
         let (send, receive) = tokio::sync::oneshot::channel();
         {
@@ -293,7 +313,9 @@ impl Assets {
             }
             self.imports.spawn(async move {
                 let _admission = admission;
-                let result = owned.import_inner(&selected, &ffprobe, &cancel).await;
+                let result = owned
+                    .import_inner(&selected, receipt, &ffprobe, &cancel)
+                    .await;
                 // No source may become unreachable just because its caller left.
                 if let Err(Ok(source)) = send.send(result) {
                     let _ = owned.remove(source.asset_id);
@@ -308,12 +330,23 @@ impl Assets {
     async fn import_inner(
         &self,
         selected: &Path,
+        receipt: Option<Seal>,
         ffprobe: &Path,
         cancel: &CancellationToken,
     ) -> Result<Source> {
-        let mut input = tokio::fs::File::open(selected)
-            .await
-            .map_err(|_| AppError::new("SOURCE_READ", "Could not open the selected file."))?;
+        let mut input = if let Some(seal) = &receipt {
+            let path = selected.to_owned();
+            let seal = seal.clone();
+            let file = tokio::task::spawn_blocking(move || seal.open(&path))
+                .await
+                .map_err(|_| saved_video_changed())?
+                .map_err(|_| saved_video_changed())?;
+            tokio::fs::File::from_std(file)
+        } else {
+            tokio::fs::File::open(selected)
+                .await
+                .map_err(|_| AppError::new("SOURCE_READ", "Could not open the selected file."))?
+        };
         let metadata = input
             .metadata()
             .await
@@ -340,6 +373,10 @@ impl Assets {
                 output.write_all(&buffer[..count]).await.map_err(|_| AppError::new("SOURCE_COPY", "Could not copy media. Check free space and permissions."))?;
             }
             if copied != size { return Err(AppError::new("SOURCE_CHANGED", "The selected file changed while importing.")); }
+            if let Some(seal) = receipt {
+                let file = input.into_std().await;
+                seal.check_file(&file).map_err(|_| saved_video_changed())?;
+            }
             output.flush().await.map_err(|_| AppError::new("SOURCE_COPY", "Could not finish copying media."))?;
             drop(output);
             let name = selected.file_name().unwrap_or_default().to_string_lossy().chars().filter(|c| !c.is_control()).take(240).collect();
@@ -609,6 +646,13 @@ impl Assets {
         }
         Ok(())
     }
+}
+
+fn saved_video_changed() -> AppError {
+    AppError::new(
+        "EXPORT_CHANGED",
+        "The saved video was moved, replaced or removed.",
+    )
 }
 
 #[cfg(test)]

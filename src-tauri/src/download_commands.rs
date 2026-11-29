@@ -36,6 +36,13 @@ pub(crate) struct CancelEditSource {
     workbench_id: Uuid,
     operation_id: Uuid,
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct EditSavedVideoRequest {
+    workbench_id: Uuid,
+    job_id: Uuid,
+    index: usize,
+}
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EditSourceReply {
@@ -239,6 +246,22 @@ pub(crate) fn cancel_edit_download_source(
     state
         .workbenches
         .cancel_edit_download_source(request.workbench_id, request.operation_id)
+}
+#[tauri::command]
+pub(crate) async fn edit_saved_video(
+    state: State<'_, AppState>,
+    request: EditSavedVideoRequest,
+) -> Result<EditSourceReply> {
+    let video = state.downloads.saved_video(request.job_id, request.index)?;
+    let result = state
+        .workbenches
+        .edit_saved_video(request.workbench_id, video)
+        .await;
+    state.publish();
+    result.map(|(source_id, snapshot)| EditSourceReply {
+        source_id,
+        snapshot,
+    })
 }
 #[tauri::command]
 pub(crate) async fn start_download(

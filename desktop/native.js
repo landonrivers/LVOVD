@@ -5,6 +5,7 @@
   let connectionGeneration = 0, disposeCurrent = () => {};
   allowed.add('open_result_folder');
   allowed.add('edit_download_source');
+  allowed.add('edit_saved_video');
   allowed.add('cancel_edit_download_source');
   for (const name of ['download_destination', 'choose_download_destination', 'preview_download', 'start_download', 'cancel_download', 'retry_download_save', 'open_download', 'reveal_download', 'subscribe_downloads', 'acknowledge_downloads']) allowed.add(name);
   root.LVOVDNative = Object.freeze({
