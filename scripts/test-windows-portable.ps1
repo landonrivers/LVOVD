@@ -1,5 +1,8 @@
-[CmdletBinding()]
-param([switch]$Download)
+[CmdletBinding(DefaultParameterSetName = 'Launch')]
+param(
+    [Parameter(ParameterSetName = 'Acceptance')][switch]$Download,
+    [Parameter(ParameterSetName = 'Smoke')][switch]$Smoke
+)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path "$PSScriptRoot/..").Path
 $out = "$root/outputs/windows-portable"
@@ -17,7 +20,7 @@ foreach ($file in $manifest.files) {
     if ((Get-Item -LiteralPath $path).Length -ne $file.size -or (Get-FileHash -LiteralPath $path).Hash -ne $file.sha256) { throw "Package integrity failure for $($file.path)." }
 }
 if (Get-Process -Name lvovd -ErrorAction SilentlyContinue) { throw 'Close the existing LVOVD window before testing its single-instance launch.' }
-if ($Download) {
+if ($Download -or $Smoke) {
     if (!$env:GITHUB_ACTIONS) { throw 'Use an isolated Actions account for the fixture saved in Downloads.' }
     # Fresh hosted images can expose the standard Known Folder before its
     # backing directory exists. Create it for this test user before app launch.
@@ -60,6 +63,9 @@ function Assert-NoApplicationListener([int]$HostPid) {
         throw 'The packaged application or a child process opened a TCP listener.'
     }
 }
+function Invoke-FixtureDownload {
+    & powershell.exe -NoProfile -NonInteractive -File "$PSScriptRoot/windows-portable-download.ps1" -AppPid $viewer.Id -Tools "$scratch/tools" -Working "$out" -Destination $downloadDirectory
+}
 try {
     $probes = [ordered]@{ 'ffmpeg' = @('-version'); 'ffprobe' = @('-version'); 'node' = @('--version'); 'yt-dlp' = @('--ignore-config','--no-plugin-dirs','--version') }
     foreach ($name in $probes.Keys) {
@@ -93,10 +99,16 @@ try {
     $details.nativeWindow = $true
     Assert-NoApplicationListener $viewer.Id
     $details.applicationTcpListeners = 0
+    if ($Smoke) {
+        Invoke-FixtureDownload
+        if ($LASTEXITCODE) { throw 'Packaged Download smoke test failed.' }
+        Assert-NoApplicationListener $viewer.Id
+        $details.fixtureDownload = $true
+    }
     if ($Download) {
         # Windows PowerShell provides the Windows UI Automation assemblies. Drive
         # the real accessibility tree. No debugger or test controls enter LVOVD.
-        & powershell.exe -NoProfile -NonInteractive -File "$PSScriptRoot/windows-portable-download.ps1" -AppPid $viewer.Id -Tools "$scratch/tools" -Working "$out" -Destination $downloadDirectory
+        Invoke-FixtureDownload
         if ($LASTEXITCODE) { throw 'Packaged Download acceptance failed.' }
         Assert-NoApplicationListener $viewer.Id
         $details.fixtureDownload = $true
