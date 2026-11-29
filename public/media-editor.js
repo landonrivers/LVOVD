@@ -1068,11 +1068,6 @@
     };
     ruler.addEventListener('pointerup', endPan);
     ruler.addEventListener('pointercancel', endPan);
-    track.addEventListener('wheel', (event) => {
-      if (!editPlan) return;
-      event.preventDefault();
-      zoom(event.deltaY < 0 ? 0.5 : 2, pointerTime(event, track));
-    }, { passive: false });
 
     startField.addEventListener('change', () => commitExactField('start'));
     endField.addEventListener('change', () => commitExactField('end'));

@@ -1,21 +1,35 @@
 //! Rust owns the reviewed source, worker, temporary result and saved-file receipt.
 mod artwork;
+mod editor;
+pub use editor::{EditorAcquisition, EditorSourceOptions};
+mod history;
+pub use history::HistoryPage;
+#[cfg(test)]
+mod fixture_tests;
+mod options;
+mod outputs;
+mod playlist;
+pub use playlist::Playlist;
 mod provider;
+use crate::export::destination_id;
+pub use options::DownloadOptions;
+use options::{Choices, Plan};
+use outputs::PreparedFile;
 #[cfg(test)]
 mod tests;
 
 use crate::{
-    AppError, Result, export, inspection,
+    AppError, Result, export,
     owned_file::Seal,
     process::{CancellationToken, Request, Supervisor},
     tools::Tools,
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
 use tokio::sync::{OnceCell, Semaphore, watch};
@@ -29,7 +43,7 @@ const CACHE_SIZE: usize = 32;
 // failed-save bytes reachable; never evict another job to admit a new one.
 const SNAPSHOT_ROWS: usize = 256;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Profile {
     Compatible,
@@ -46,8 +60,11 @@ pub struct DownloadPreview {
     pub duration: Option<f64>,
     pub profile: Profile,
     pub can_download: bool,
+    pub choices: Choices,
     pub message: Option<String>,
     pub artwork: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist: Option<Playlist>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -74,6 +91,18 @@ pub enum DownloadStatus {
 use DownloadStatus::*;
 
 #[derive(Clone, Debug, Serialize)]
+pub struct SavedFile {
+    pub name: String,
+    pub folder: String,
+    pub video: bool,
+}
+
+pub struct SavedVideo {
+    pub(crate) path: PathBuf,
+    pub(crate) seal: Seal,
+}
+
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadJob {
     pub job_id: Uuid,
@@ -84,6 +113,9 @@ pub struct DownloadJob {
     pub progress: Option<DownloadProgress>,
     pub error: Option<String>,
     pub saved_name: Option<String>,
+    pub saved_files: Vec<SavedFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub playlist_id: Option<Uuid>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -100,19 +132,19 @@ struct Reviewed {
 }
 struct Prepared {
     _directory: Arc<TempDir>,
-    path: PathBuf,
-    seal: Seal,
+    files: Vec<PreparedFile>,
 }
 struct Job {
     view: DownloadJob,
     url: Url,
-    profile: Profile,
+    plan: Plan,
     destination: PathBuf,
     directory_id: (u64, u64),
     cancel: CancellationToken,
     prepared: Option<Arc<Prepared>>,
-    exported: Option<(PathBuf, Seal)>,
+    exported: Vec<(PathBuf, Seal)>,
     updated: Instant,
+    pause_before: bool,
 }
 type PreviewCell = Arc<OnceCell<Result<DownloadPreview>>>;
 struct PreviewWaiter<'a> {
@@ -143,6 +175,23 @@ struct State {
     closing: bool,
 }
 
+impl State {
+    fn reviewed(&self, preview_id: Uuid) -> Result<&Reviewed> {
+        if self.closing {
+            return Err(closed());
+        }
+        self.reviews
+            .iter()
+            .find(|r| r.preview.preview_id == preview_id && r.time.elapsed() < TTL)
+            .ok_or_else(|| {
+                AppError::new(
+                    "PREVIEW_EXPIRED",
+                    "Preview this URL again to use the source.",
+                )
+            })
+    }
+}
+
 pub struct Downloads {
     state: Mutex<State>,
     tools: Tools,
@@ -152,6 +201,7 @@ pub struct Downloads {
     channel: watch::Sender<DownloadSnapshot>,
     cancel: CancellationToken,
     tasks: TaskTracker,
+    history: Arc<history::CompletedHistory>,
 }
 
 fn closed() -> AppError {
@@ -220,23 +270,19 @@ pub(crate) fn provider_error(stderr: &[u8]) -> AppError {
     };
     AppError::new(code, message)
 }
-fn destination_id(path: &Path) -> Result<(u64, u64)> {
-    if !path.is_absolute() || !path.is_dir() {
-        return Err(AppError::new(
-            "DESTINATION_UNAVAILABLE",
-            "Choose an available output folder.",
-        ));
-    }
-    crate::owned_file::directory_identity(path).map_err(|_| {
-        AppError::new(
-            "DESTINATION_UNAVAILABLE",
-            "Choose an available output folder.",
-        )
-    })
-}
 
 impl Downloads {
     pub fn new(parent: &Path, tools: Tools) -> Result<Arc<Self>> {
+        Self::initialize(parent, tools, history::CompletedHistory::default())
+    }
+    pub fn with_history(parent: &Path, tools: Tools, path: PathBuf) -> Result<Arc<Self>> {
+        Self::initialize(parent, tools, history::CompletedHistory::new(path))
+    }
+    fn initialize(
+        parent: &Path,
+        tools: Tools,
+        history: history::CompletedHistory,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(parent).map_err(|_| directory_error())?;
         let root = tempfile::Builder::new()
             .prefix("downloads-")
@@ -251,7 +297,17 @@ impl Downloads {
             channel: watch::channel(DownloadSnapshot::default()).0,
             cancel: Default::default(),
             tasks: TaskTracker::new(),
+            history: Arc::new(history),
         }))
+    }
+    pub fn history_page(&self, limit: usize) -> Result<HistoryPage> {
+        self.history.page(limit)
+    }
+    pub fn history_export(&self, id: Uuid, index: usize) -> Result<PathBuf> {
+        self.history.exported_file(id, index)
+    }
+    pub fn remove_history(&self, id: Option<Uuid>) -> Result<()> {
+        self.history.remove(id)
     }
     pub fn snapshot(&self) -> DownloadSnapshot {
         self.channel.borrow().clone()
@@ -304,7 +360,7 @@ impl Downloads {
                     _ = self.cancel.cancelled() => return Err(closed()),
                     result = self.source.clone().acquire_owned() => result.map_err(|_|closed())?,
                 };
-                let args = provider::preview_args(&self.tools, &url)?;
+                let args = provider::preview_args(&self.tools, &url, true)?;
                 let output = self
                     .supervisor
                     .run_provider_owned(
@@ -350,54 +406,102 @@ impl Downloads {
         preview_id: Uuid,
         destination: PathBuf,
     ) -> Result<DownloadSnapshot> {
+        self.enqueue_options(preview_id, destination, DownloadOptions::default())
+    }
+    pub fn enqueue_options(
+        self: &Arc<Self>,
+        preview_id: Uuid,
+        destination: PathBuf,
+        options: DownloadOptions,
+    ) -> Result<DownloadSnapshot> {
+        self.enqueue_selected(preview_id, destination, options, Vec::new())
+    }
+    pub fn enqueue_selected(
+        self: &Arc<Self>,
+        preview_id: Uuid,
+        destination: PathBuf,
+        options: DownloadOptions,
+        entry_ids: Vec<Uuid>,
+    ) -> Result<DownloadSnapshot> {
         let directory_id = destination_id(&destination)?;
         let mut state = self.state.lock().unwrap();
-        if state.closing {
-            return Err(closed());
-        }
-        let review = state
-            .reviews
-            .iter()
-            .find(|r| r.preview.preview_id == preview_id && r.time.elapsed() < TTL)
-            .ok_or_else(|| {
-                AppError::new(
-                    "PREVIEW_EXPIRED",
-                    "Preview this URL again before downloading.",
-                )
-            })?;
-        if !review.preview.can_download {
-            return Err(AppError::new(
-                "DOWNLOAD_UNAVAILABLE",
-                review.preview.message.clone().unwrap_or_default(),
-            ));
-        }
-        if state.jobs.len() >= SNAPSHOT_ROWS {
+        let review = state.reviewed(preview_id)?;
+        let plan = options.plan(&review.preview)?;
+        let invalid_selection = || {
+            AppError::new(
+                "PLAYLIST_SELECTION",
+                "Choose up to 100 available items from the current playlist Preview.",
+            )
+        };
+        let (sources, playlist_id) = if let Some(playlist) = &review.preview.playlist {
+            if entry_ids.is_empty() || entry_ids.len() > playlist::LIMIT {
+                return Err(invalid_selection());
+            }
+            let selected: HashSet<_> = entry_ids.into_iter().collect();
+            let sources: Vec<_> = playlist
+                .entries
+                .iter()
+                .filter_map(|entry| {
+                    if !selected.contains(&entry.id) {
+                        return None;
+                    }
+                    Some((
+                        entry.source.as_ref()?.clone(),
+                        entry.title.clone(),
+                        entry.filename.clone(),
+                    ))
+                })
+                .collect();
+            if sources.len() != selected.len() {
+                return Err(invalid_selection());
+            }
+            (sources, Some(Uuid::new_v4()))
+        } else {
+            if !entry_ids.is_empty() {
+                return Err(invalid_selection());
+            }
+            (
+                vec![(
+                    review.url.clone(),
+                    review.preview.title.clone(),
+                    review.preview.filename.clone(),
+                )],
+                None,
+            )
+        };
+        if state.jobs.len() + sources.len() > SNAPSHOT_ROWS {
             return Err(AppError::new(
                 "DOWNLOAD_QUEUE_FULL",
                 "This build can display 256 recent downloads. Finish pending saves and wait for completed entries to expire, or restart after saving.",
             ));
         }
-        let job = Job {
-            view: DownloadJob {
-                job_id: Uuid::new_v4(),
-                title: review.preview.title.clone(),
-                filename: review.preview.filename.clone(),
-                destination: destination.display().to_string(),
-                status: Queued,
-                progress: None,
-                error: None,
-                saved_name: None,
-            },
-            url: review.url.clone(),
-            profile: review.preview.profile,
-            destination,
-            directory_id,
-            cancel: self.cancel.child_token(),
-            prepared: None,
-            exported: None,
-            updated: Instant::now(),
-        };
-        state.jobs.push(job);
+        for (index, (url, title, filename)) in sources.into_iter().enumerate() {
+            let mut plan = plan.clone();
+            plan.stem = filename.trim_end_matches(".mp4").to_owned();
+            state.jobs.push(Job {
+                view: DownloadJob {
+                    job_id: Uuid::new_v4(),
+                    title,
+                    filename: plan.review_name(),
+                    destination: destination.display().to_string(),
+                    status: Queued,
+                    progress: None,
+                    error: None,
+                    saved_name: None,
+                    saved_files: Vec::new(),
+                    playlist_id,
+                },
+                url,
+                plan,
+                destination: destination.clone(),
+                directory_id,
+                cancel: self.cancel.child_token(),
+                prepared: None,
+                exported: Vec::new(),
+                updated: Instant::now(),
+                pause_before: index > 0,
+            });
+        }
         if !state.worker {
             state.worker = true;
             self.tasks.spawn(self.clone().work());
@@ -414,16 +518,35 @@ impl Downloads {
     }
     async fn work(self: Arc<Self>) {
         loop {
-            let (id, url, profile, cancel) = {
+            let (id, url, plan, cancel, playlist_id, pause_before) = {
                 let mut state = self.state.lock().unwrap();
                 let next = state.jobs.iter().find(|j| j.view.status == Queued);
                 let Some(j) = next.filter(|_| !state.closing) else {
                     state.worker = false;
                     break;
                 };
-                (j.view.job_id, j.url.clone(), j.profile, j.cancel.clone())
+                (
+                    j.view.job_id,
+                    j.url.clone(),
+                    j.plan.clone(),
+                    j.cancel.clone(),
+                    j.view.playlist_id,
+                    j.pause_before,
+                )
             };
-            let prepared = self.acquire(id, url, profile, &cancel).await;
+            let prepared = async {
+                if pause_before {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return Err(cancelled()),
+                        _ = tokio::time::sleep(playlist::courtesy_delay()) => {}
+                    }
+                }
+                self.acquire(id, url, plan, &cancel, playlist_id.is_some())
+                    .await
+            }
+            .await;
+            let stop_playlist = prepared.is_err() || cancel.is_cancelled();
             match prepared {
                 Ok(result) if !cancel.is_cancelled() => {
                     let to_save = {
@@ -436,11 +559,7 @@ impl Downloads {
                             job.view.status = Saving;
                             let result = Arc::new(result);
                             job.prepared = Some(result.clone());
-                            Some((
-                                result,
-                                job.destination.join(&job.view.filename),
-                                job.directory_id,
-                            ))
+                            Some((result, job.destination.clone(), job.directory_id))
                         };
                         self.publish(&mut state);
                         target
@@ -458,6 +577,15 @@ impl Downloads {
                     }
                 }),
             }
+            if stop_playlist && let Some(playlist_id) = playlist_id {
+                let mut state = self.state.lock().unwrap();
+                self.stop_playlist(
+                    &mut state,
+                    playlist_id,
+                    "Playlist stopped before this item.",
+                );
+                self.publish(&mut state);
+            }
             self.expire_later(id);
         }
     }
@@ -465,8 +593,9 @@ impl Downloads {
         self: &Arc<Self>,
         id: Uuid,
         url: Url,
-        profile: Profile,
+        plan: Plan,
         cancel: &CancellationToken,
+        batch: bool,
     ) -> Result<Prepared> {
         let permit = tokio::select! {
             biased;
@@ -487,72 +616,110 @@ impl Downloads {
                 .tempdir_in(self.root.path())
                 .map_err(|_| directory_error())?,
         );
-        let args = provider::acquire_args(&self.tools, &url, profile, dir.path())?;
-        let manager = self.clone();
-        let mut lines = provider::ProgressLines::default();
-        self.supervisor
-            .run_provider_stream_owned(
+        let permit = Arc::new(permit);
+        self.revalidate_selection(
+            &url,
+            &plan,
+            cancel,
+            dir.path(),
+            (permit.clone(), dir.clone()),
+        )
+        .await?;
+        let mut files = Vec::new();
+        for (index, section) in plan.sections.iter().enumerate() {
+            let task = dir.path().join(index.to_string());
+            tokio::fs::create_dir(&task)
+                .await
+                .map_err(|_| directory_error())?;
+            let args = provider::acquire_args(&self.tools, &url, &plan, section, &task, batch)?;
+            let manager = self.clone();
+            let mut lines = provider::ProgressLines::default();
+            self.supervisor
+                .run_provider_stream_owned(
+                    Request {
+                        executable: &self.tools.ytdlp,
+                        args: &args,
+                        deadline: Duration::from_secs(86400),
+                        diagnostic_limit: 256 * 1024,
+                        cancel,
+                    },
+                    dir.path(),
+                    move |bytes| {
+                        lines.feed(bytes, |progress| {
+                            manager.update(id, |j| {
+                                if matches!(j.view.status, Downloading | Processing) {
+                                    j.view.status = if progress.is_some() {
+                                        Downloading
+                                    } else {
+                                        Processing
+                                    };
+                                    if progress.is_some() {
+                                        j.view.progress = progress;
+                                    }
+                                }
+                            });
+                        })
+                    },
+                    (permit.clone(), dir.clone()),
+                )
+                .await?;
+            if cancel.is_cancelled() {
+                return Err(cancelled());
+            }
+            self.update(id, |j| {
+                if j.view.status == Downloading {
+                    j.view.status = Processing;
+                }
+            });
+            files.extend(
+                outputs::collect(
+                    &self.tools,
+                    &self.supervisor,
+                    &plan,
+                    section,
+                    &task,
+                    dir.clone(),
+                    cancel,
+                )
+                .await?,
+            );
+        }
+        Ok(Prepared {
+            _directory: dir,
+            files,
+        })
+    }
+
+    async fn revalidate_selection<G: Send + 'static>(
+        &self,
+        url: &Url,
+        plan: &Plan,
+        cancel: &CancellationToken,
+        temp: &Path,
+        guard: G,
+    ) -> Result<()> {
+        if plan.selected.is_empty()
+            && !matches!(plan.options.range, options::Range::Chapters { .. })
+        {
+            return Ok(());
+        }
+        let args = provider::preview_args(&self.tools, url, false)?;
+        let output = self
+            .supervisor
+            .run_provider_owned(
                 Request {
                     executable: &self.tools.ytdlp,
                     args: &args,
-                    deadline: Duration::from_secs(86400),
-                    diagnostic_limit: 256 * 1024,
+                    deadline: Duration::from_secs(120),
+                    diagnostic_limit: 20 * 1024 * 1024,
                     cancel,
                 },
-                dir.path(),
-                move |bytes| {
-                    lines.feed(bytes, |progress| {
-                        manager.update(id, |j| {
-                            if matches!(j.view.status, Downloading | Processing) {
-                                j.view.status = if progress.is_some() {
-                                    Downloading
-                                } else {
-                                    Processing
-                                };
-                                if progress.is_some() {
-                                    j.view.progress = progress;
-                                }
-                            }
-                        });
-                    })
-                },
-                (permit, dir.clone()),
+                temp,
+                guard,
             )
             .await?;
-        if cancel.is_cancelled() {
-            return Err(cancelled());
-        }
-        self.update(id, |j| {
-            if j.view.status == Downloading {
-                j.view.status = Processing;
-            }
-        });
-        let path = dir.path().join("media.mp4");
-        let invalid = || {
-            AppError::new(
-                "DOWNLOAD_OUTPUT",
-                "The download did not produce a valid Video + Audio MP4. Preview the source again.",
-            )
-        };
-        let seal = Seal::capture(&path).map_err(|_| invalid())?;
-        let media = inspection::inspect(&self.tools.ffprobe, &path, cancel).await?;
-        let media = media.media.ok_or_else(invalid)?;
-        // An attached cover picture is not the requested video, and the MOV
-        // family demuxer name alone does not identify the MP4 container.
-        let tracks = media.video.zip(media.audio).ok_or_else(invalid)?;
-        if media.container.kind != "mp4"
-            || (profile == Profile::Compatible
-                && (tracks.0.codec.as_deref() != Some("h264")
-                    || tracks.1.codec.as_deref() != Some("aac")))
-        {
-            return Err(invalid());
-        }
-        seal.check(&path)?;
-        Ok(Prepared {
-            _directory: dir,
-            path,
-            seal,
-        })
+        let (fresh, _) = provider::metadata(&output.stdout, url)?;
+        plan.revalidate(&fresh)
     }
     async fn save(
         &self,
@@ -561,34 +728,109 @@ impl Downloads {
         target: PathBuf,
         directory_id: (u64, u64),
     ) {
-        let receipt = tokio::task::spawn_blocking(move || {
-            export::save_download(&result.path, &result.seal, &target, || {
-                if target.parent().and_then(|p| destination_id(p).ok()) != Some(directory_id) {
-                    return Err(AppError::new("DESTINATION_CHANGED", "The output folder changed or disconnected. Choose a folder and retry saving."));
-                }
-                Ok(())
+        let already_saved = self
+            .state
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|j| j.view.job_id == id)
+            .map_or(0, |j| j.exported.len());
+        for index in already_saved..result.files.len() {
+            let result = result.clone();
+            let mp4 = result.files[index].suffix == "mp4";
+            let target = target.join(&result.files[index].name);
+            let receipt = tokio::task::spawn_blocking(move || {
+                let item = &result.files[index];
+                export::save_download(&item.path, &item.seal, &target, &item.suffix, || {
+                    if target.parent().and_then(|p| destination_id(p).ok()) != Some(directory_id) {
+                        return Err(AppError::new(
+                            "DESTINATION_CHANGED",
+                            "The output folder changed or disconnected. Choose a folder and retry saving.",
+                        ));
+                    }
+                    Ok(())
+                })
             })
-        })
-        .await
-        .map_err(|_| {
-            AppError::new(
-                "SAVE_FAILED",
-                "Saving was interrupted. Retry saving the prepared file.",
-            )
-        })
-        .and_then(|r| r);
-        self.update(id, |j| match receipt {
-            Ok((path, seal)) => {
-                j.view.saved_name = path.file_name().map(|s| s.to_string_lossy().into_owned());
-                j.exported = Some((path, seal));
-                j.prepared = None;
-                j.view.status = Saved;
-                j.view.error = None;
+            .await
+            .map_err(|_| AppError::new("SAVE_FAILED", "Saving was interrupted. Retry saving the remaining files."))
+            .and_then(|receipt| receipt);
+            match receipt {
+                Ok((path, seal)) => self.update(id, |job| {
+                    let name = path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned();
+                    if job.exported.is_empty() {
+                        job.view.saved_name = Some(name.clone());
+                    }
+                    job.view.saved_files.push(SavedFile {
+                        name,
+                        folder: job.view.destination.clone(),
+                        video: matches!(
+                            job.plan.options.content,
+                            options::Content::Av | options::Content::Video
+                        ) && mp4,
+                    });
+                    job.exported.push((path, seal));
+                }),
+                Err(err) => {
+                    self.update(id, |job| {
+                        job.view.status = SaveFailed;
+                        job.view.error = Some(err.message);
+                    });
+                    return;
+                }
             }
-            Err(err) => {
-                j.view.status = SaveFailed;
-                j.view.error = Some(err.message);
-            }
+        }
+        let record = self
+            .state
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|job| job.view.job_id == id)
+            .map(|job| {
+                (
+                    history::HistoryRecord {
+                        id,
+                        title: job.view.title.clone(),
+                        reuse: Some(history::HistoryRequest {
+                            url: job.url.as_str().to_owned(),
+                            options: DownloadOptions {
+                                profile: Some(job.plan.profile),
+                                ..job.plan.options.clone()
+                            },
+                        }),
+                        saved_at: SystemTime::UNIX_EPOCH
+                            .elapsed()
+                            .unwrap_or_default()
+                            .as_secs(),
+                        filenames: job
+                            .view
+                            .saved_files
+                            .iter()
+                            .map(|file| file.name.clone())
+                            .collect(),
+                    },
+                    job.exported
+                        .iter()
+                        .map(|(path, seal)| history::ExportReceipt {
+                            path: path.clone(),
+                            seal: seal.clone(),
+                        })
+                        .collect(),
+                )
+            });
+        if let Some((record, exports)) = record {
+            let history = self.history.clone();
+            let _ = tokio::task::spawn_blocking(move || history.record(record, exports)).await;
+        }
+        self.update(id, |job| {
+            job.view.status = Saved;
+            job.prepared = None;
+            job.view.error = None;
         });
     }
     pub fn retry_save(
@@ -616,7 +858,7 @@ impl Downloads {
         job.view.destination = job.destination.display().to_string();
         job.view.status = Saving;
         job.view.error = None;
-        let target = job.destination.join(&job.view.filename);
+        let target = job.destination.clone();
         let manager = self.clone();
         self.tasks.spawn(async move {
             manager.save(job_id, result, target, directory_id).await;
@@ -626,6 +868,24 @@ impl Downloads {
     }
     pub fn cancel(self: &Arc<Self>, job_id: Uuid) -> Result<DownloadSnapshot> {
         let mut state = self.state.lock().unwrap();
+        let selected = state
+            .jobs
+            .iter()
+            .find(|j| j.view.job_id == job_id)
+            .ok_or_else(missing)?;
+        if let Some(playlist_id) = selected.view.playlist_id {
+            if self.stop_playlist(
+                &mut state,
+                playlist_id,
+                "Playlist cancelled before this item.",
+            ) {
+                return Ok(self.publish(&mut state));
+            }
+            return Err(AppError::new(
+                "DOWNLOAD_STATE",
+                "This playlist has already finished acquiring media.",
+            ));
+        }
         let j = state
             .jobs
             .iter_mut()
@@ -651,13 +911,57 @@ impl Downloads {
         j.updated = Instant::now();
         Ok(self.publish(&mut state))
     }
+    fn stop_playlist(self: &Arc<Self>, state: &mut State, playlist_id: Uuid, note: &str) -> bool {
+        let mut stopped = false;
+        for job in state
+            .jobs
+            .iter_mut()
+            .filter(|job| job.view.playlist_id == Some(playlist_id))
+        {
+            match job.view.status {
+                Queued => {
+                    job.view.status = Cancelled;
+                    job.view.error = Some(note.into());
+                    self.expire_later(job.view.job_id);
+                }
+                Downloading | Processing | Cancelling => job.view.status = Cancelling,
+                _ => continue,
+            }
+            job.updated = Instant::now();
+            job.cancel.cancel();
+            stopped = true;
+        }
+        stopped
+    }
     pub fn exported_path(&self, job_id: Uuid) -> Result<PathBuf> {
+        self.exported_file(job_id, 0)
+    }
+    pub fn saved_video(&self, job_id: Uuid, index: usize) -> Result<SavedVideo> {
+        let state = self.state.lock().unwrap();
+        let job = state
+            .jobs
+            .iter()
+            .find(|j| j.view.job_id == job_id)
+            .ok_or_else(missing)?;
+        let (path, seal) = job.exported.get(index).ok_or_else(missing)?;
+        if !job.view.saved_files[index].video {
+            return Err(AppError::new(
+                "EXPORT_NOT_VIDEO",
+                "Choose a saved video to edit.",
+            ));
+        }
+        Ok(SavedVideo {
+            path: path.clone(),
+            seal: seal.clone(),
+        })
+    }
+    pub fn exported_file(&self, job_id: Uuid, index: usize) -> Result<PathBuf> {
         let state = self.state.lock().unwrap();
         let (path, seal) = state
             .jobs
             .iter()
             .find(|j| j.view.job_id == job_id)
-            .and_then(|j| j.exported.as_ref())
+            .and_then(|j| j.exported.get(index))
             .ok_or_else(missing)?;
         seal.check(path).map_err(|_| {
             AppError::new(

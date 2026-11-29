@@ -1,7 +1,7 @@
 # CI-only accessibility test of the unmodified release-profile ZIP. The fixture
 # server belongs to the test harness and is never included in the application.
 [CmdletBinding()]
-param([Parameter(Mandatory)][int]$AppPid,[Parameter(Mandatory)][string]$Tools,[Parameter(Mandatory)][string]$Working,[Parameter(Mandatory)][string]$Destination)
+param([Parameter(Mandatory)][int]$AppPid,[Parameter(Mandatory)][string]$Tools,[Parameter(Mandatory)][string]$Working,[Parameter(Mandatory)][string]$Destination,[switch]$CheckLayout)
 $ErrorActionPreference = 'Stop'
 if (!$env:GITHUB_ACTIONS) { throw 'Use an isolated Actions runner with a dedicated Downloads folder.' }
 Add-Type -AssemblyName UIAutomationClient
@@ -34,12 +34,17 @@ try {
     $before = @(Get-ChildItem -LiteralPath $Destination -File | ForEach-Object FullName)
     $window = [Windows.Automation.AutomationElement]::FromHandle((Get-Process -Id $AppPid).MainWindowHandle)
     $url = (Get-Content -Raw -LiteralPath $ready | ConvertFrom-Json).url
-    $input = Wait-Element $window 'Video URL' ([Windows.Automation.ControlType]::Edit) 40
-    $input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($url)
-    foreach ($action in 'Preview','Download Video') {
-        $button = Wait-Element $window $action ([Windows.Automation.ControlType]::Button) 90
-        $button.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+    if ($CheckLayout) {
+        $layout = @(& "$PSScriptRoot/windows-portable-layout.ps1" -AppPid $AppPid -FixtureUrl $url)
+        $layout | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $Working 'layout-receipt.json')
+    } else {
+        $inputField = Wait-Element $window 'Video URL' ([Windows.Automation.ControlType]::Edit) 40
+        $inputField.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($url)
+        $preview = Wait-Element $window 'Preview' ([Windows.Automation.ControlType]::Button) 90
+        $preview.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     }
+    $download = Wait-Element $window 'Download Video' ([Windows.Automation.ControlType]::Button) 90
+    $download.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
     [void](Wait-Element $window 'Open File' ([Windows.Automation.ControlType]::Button) 90)
     $saved = @(Get-ChildItem -LiteralPath $Destination -File -Filter '*.mp4' | Where-Object { $before -notcontains $_.FullName })
     if ($saved.Count -ne 1) { throw 'Expected one new video in the captured output folder.' }

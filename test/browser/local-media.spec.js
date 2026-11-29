@@ -297,6 +297,11 @@ test('zoom arrows reveal offscreen timeline and pan by mouse, keyboard and touch
   await expect(zoomIn.locator('.timeline-zoom-glyph')).toHaveText('⊕');
   await expect(zoomOut.locator('.timeline-zoom-glyph')).toHaveText('⊖');
   await expect(left).toBeHidden(); await expect(right).toBeHidden();
+  await page.locator('#timeline-track').hover();
+  const scrollBeforeWheel = await page.evaluate(() => scrollY);
+  await page.mouse.wheel(0, 200);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBeGreaterThan(scrollBeforeWheel);
+  expect((await state()).visibleWindow).toEqual(before.visibleWindow);
   await zoomIn.click(); await expect(left).toBeHidden(); await expect(right).toBeVisible();
   expect((await state()).visibleWindow).toEqual({ startSeconds: 0, endSeconds: 2.5 });
   await right.hover(); await expect(tip).toBeHidden();

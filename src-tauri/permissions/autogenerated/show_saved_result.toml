@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-show-saved-result"
+description = "Enables the show_saved_result command without any pre-configured scope."
+commands.allow = ["show_saved_result"]
+
+[[permission]]
+identifier = "deny-show-saved-result"
+description = "Denies the show_saved_result command without any pre-configured scope."
+commands.deny = ["show_saved_result"]
