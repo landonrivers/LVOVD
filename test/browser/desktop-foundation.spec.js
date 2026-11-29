@@ -116,6 +116,22 @@ test.describe('native drop targeting', () => {
     await page.addStyleTag({ path: path.join(root, 'dist/reference.css') });
     await page.addStyleTag({ path: path.join(root, 'styles.css') });
     await expect(page.locator('.desktop-header nav button')).toHaveText(['Download & Edit', 'Settings']);
+    const contrast = await page.locator('.timeline-editor').evaluate(panel => {
+      const luminance = css => {
+        const rgb = css.match(/\d+/g).slice(0, 3).map(x => Number(x) / 255)
+          .map(x => x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4);
+        return rgb[0] * 0.2126 + rgb[1] * 0.7152 + rgb[2] * 0.0722;
+      };
+      return ['.editor-section-title', '.timeline-interaction-hint', '.timeline-legend', '#editor-start-time', '#set-cut-start'].map(selector => {
+        const style = getComputedStyle(panel.querySelector(selector)), fg = luminance(style.color);
+        const bg = luminance(style.backgroundColor === 'rgba(0, 0, 0, 0)' ? getComputedStyle(panel).backgroundColor : style.backgroundColor);
+        return [(Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05), bg];
+      });
+    });
+    for (const [ratio, background] of contrast) {
+      expect(background).toBeGreaterThan(0.65);
+      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    }
     const point = selector => page.locator(selector).evaluate(node => {
       const rect = node.getBoundingClientRect();
       return [(rect.x + rect.width / 2) * devicePixelRatio, (rect.y + rect.height / 2) * devicePixelRatio];

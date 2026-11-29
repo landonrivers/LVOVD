@@ -12,6 +12,7 @@
     "allow-preview-download",
     "allow-edit-download-source",
     "allow-edit-saved-video",
+    "allow-list-history",
     "allow-cancel-edit-download-source",
     "allow-start-download",
     "allow-cancel-download",

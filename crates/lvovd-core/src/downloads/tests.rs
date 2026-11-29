@@ -21,7 +21,13 @@ fn reviewed_options_fixture() -> DownloadPreview {
 #[tokio::test]
 async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
     let root = tempfile::tempdir().unwrap();
-    let owner = Downloads::new(root.path(), Tools::bundled(root.path())).unwrap();
+    let history_path = root.path().join("config").join("completed-downloads.json");
+    let owner = Downloads::with_history(
+        root.path(),
+        Tools::bundled(root.path()),
+        history_path.clone(),
+    )
+    .unwrap();
     let prepared = Arc::new(tempfile::tempdir().unwrap());
     let first = tempfile::tempdir().unwrap();
     let second = tempfile::tempdir().unwrap();
@@ -72,6 +78,7 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         .save(job_id, result, first.path().into(), directory_id)
         .await;
     assert_eq!(owner.snapshot().jobs[0].status, SaveFailed);
+    assert!(!history_path.exists());
     assert_eq!(
         owner.exported_file(job_id, 0).unwrap(),
         first.path().join("Fixture.mp4")
@@ -113,6 +120,19 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         second.path().display().to_string()
     );
     owner.shutdown().await.unwrap();
+    drop(owner);
+    let restarted =
+        Downloads::with_history(root.path(), Tools::bundled(root.path()), history_path).unwrap();
+    assert!(restarted.snapshot().jobs.is_empty());
+    let history = serde_json::to_value(restarted.history_page(20).unwrap()).unwrap();
+    assert_eq!(history["records"].as_array().unwrap().len(), 1);
+    let record = &history["records"][0];
+    assert_eq!(record["id"], job_id.to_string());
+    assert_eq!(
+        record["filenames"],
+        serde_json::json!(["Fixture.mp4", "Fixture (1).info.json"])
+    );
+    assert!(history.to_string().find("example.invalid").is_none());
 }
 
 #[tokio::test]

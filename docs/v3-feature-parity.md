@@ -34,7 +34,7 @@ Download is the initial application view. Preserve the existing JavaScript contr
 
 <!-- parity-table:start -->
 
-87 required entries: 32 Missing, 0 Ported, 17 Integrated, 38 Verified. These counts describe migration work, not a completion percentage.
+87 required entries: 30 Missing, 0 Ported, 19 Integrated, 38 Verified. These counts describe migration work, not a completion percentage.
 
 | Stable ID | Capability | Native location | Stage | Status |
 |---|---|---|---|---|
@@ -106,10 +106,10 @@ Download is the initial application view. Preserve the existing JavaScript contr
 | `media.reservations` | Capacity and storage reservations | Local Media / Intake and queue | 8C | Integrated |
 | `media.leases` | Output leases and retirement | Local Media / Playback and results | 8C | Verified |
 | `history.records` | Durable terminal history | History | 8D | Missing |
-| `history.presentation` | History details and pagination | History | 8D | Missing |
+| `history.presentation` | History details and pagination | History | 8D | Integrated |
 | `history.deletion` | Delete and Clear All | History | 8D | Missing |
 | `history.reuse` | Use Again | History → Download | 8D | Missing |
-| `history.faults` | Nonfatal history faults | History / Download | 8D | Missing |
+| `history.faults` | Nonfatal history faults | History / Download | 8D | Integrated |
 | `runtime.health` | Runtime status and Recheck | Settings / Runtime | 8E | Missing |
 | `runtime.ytdlp-updates` | Managed yt-dlp lifecycle | Settings / Runtime | 8D | Missing |
 | `runtime.custom-ytdlp` | Custom yt-dlp executable | Settings / Advanced tools | 8D | Missing |

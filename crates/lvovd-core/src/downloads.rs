@@ -2,6 +2,8 @@
 mod artwork;
 mod editor;
 pub use editor::{EditorAcquisition, EditorSourceOptions};
+mod history;
+pub use history::HistoryPage;
 #[cfg(test)]
 mod fixture_tests;
 mod options;
@@ -25,7 +27,7 @@ use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
 use tokio::sync::{OnceCell, Semaphore, watch};
@@ -192,6 +194,7 @@ pub struct Downloads {
     channel: watch::Sender<DownloadSnapshot>,
     cancel: CancellationToken,
     tasks: TaskTracker,
+    history: Arc<history::CompletedHistory>,
 }
 
 fn closed() -> AppError {
@@ -263,6 +266,16 @@ pub(crate) fn provider_error(stderr: &[u8]) -> AppError {
 
 impl Downloads {
     pub fn new(parent: &Path, tools: Tools) -> Result<Arc<Self>> {
+        Self::initialize(parent, tools, history::CompletedHistory::default())
+    }
+    pub fn with_history(parent: &Path, tools: Tools, path: PathBuf) -> Result<Arc<Self>> {
+        Self::initialize(parent, tools, history::CompletedHistory::new(path))
+    }
+    fn initialize(
+        parent: &Path,
+        tools: Tools,
+        history: history::CompletedHistory,
+    ) -> Result<Arc<Self>> {
         std::fs::create_dir_all(parent).map_err(|_| directory_error())?;
         let root = tempfile::Builder::new()
             .prefix("downloads-")
@@ -277,7 +290,11 @@ impl Downloads {
             channel: watch::channel(DownloadSnapshot::default()).0,
             cancel: Default::default(),
             tasks: TaskTracker::new(),
+            history: Arc::new(history),
         }))
+    }
+    pub fn history_page(&self, limit: usize) -> Result<HistoryPage> {
+        self.history.page(limit)
     }
     pub fn snapshot(&self) -> DownloadSnapshot {
         self.channel.borrow().clone()
@@ -673,6 +690,31 @@ impl Downloads {
                     return;
                 }
             }
+        }
+        let record = self
+            .state
+            .lock()
+            .unwrap()
+            .jobs
+            .iter()
+            .find(|job| job.view.job_id == id)
+            .map(|job| history::HistoryRecord {
+                id,
+                title: job.view.title.clone(),
+                saved_at: SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs(),
+                filenames: job
+                    .view
+                    .saved_files
+                    .iter()
+                    .map(|file| file.name.clone())
+                    .collect(),
+            });
+        if let Some(record) = record {
+            let history = self.history.clone();
+            let _ = tokio::task::spawn_blocking(move || history.record(record)).await;
         }
         self.update(id, |job| {
             job.view.status = Saved;

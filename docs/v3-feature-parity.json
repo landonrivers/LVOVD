@@ -5435,22 +5435,31 @@
       },
       "status": "Missing",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "crates/lvovd-core/src/downloads.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "src-tauri/src/download_commands.rs"
+        ]
       },
       "tests": {
         "reference": [
           "test/history-store.test.js",
           "test/history-api.test.js"
         ],
-        "rust": [],
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "crates/lvovd-core/src/downloads/tests.rs"
+        ],
         "native": []
       },
       "acceptance": [
         "Exclude runtime paths/URLs, thumbnails and process state; editor/import activity must not become Download History."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Completed downloads persist after restart with their title, save time and saved filenames. Failed/cancelled records and the released source, request and failure details remain."
     },
     {
       "id": "history.presentation",
@@ -5470,24 +5479,33 @@
           "list_history"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "crates/lvovd-core/src/downloads.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "src-tauri/src/download_commands.rs"
+        ]
       },
       "tests": {
         "reference": [
           "test/history-compact-ui.test.js",
           "test/history-ui.test.js"
         ],
-        "rust": [],
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "crates/lvovd-core/src/downloads/tests.rs"
+        ],
         "native": []
       },
       "acceptance": [
         "Terminal notifications match exact job identity; formatting remains useful without expanding the outer page."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "The latest completed downloads show below Local Media with expandable filenames and Show More. Verify in native webviews after relaunch and extend the presentation when the remaining terminal record types are implemented."
     },
     {
       "id": "history.deletion",
@@ -5578,27 +5596,36 @@
         "location": "History / Download",
         "stage": "8D",
         "operations": [
-          "retry_history"
+          "list_history"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "crates/lvovd-core/src/downloads.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "src-tauri/src/download_commands.rs"
+        ]
       },
       "tests": {
         "reference": [
           "test/history-store.test.js",
           "test/history-api.test.js"
         ],
-        "rust": [],
+        "rust": [
+          "crates/lvovd-core/src/downloads/history.rs",
+          "crates/lvovd-core/src/downloads/tests.rs"
+        ],
         "native": []
       },
       "acceptance": [
         "Corrupt/missing/unwritable stores report recoverable history errors while media work continues."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "The history panel reports read and write faults with Retry. Saved files and Download status remain intact, and unsaved history records stay pending during the session. Native fault recovery still needs acceptance."
     },
     {
       "id": "runtime.health",
@@ -6161,7 +6188,7 @@
           "notes": "At 1280×720 and 960×640 the native test hit the Download and editor controls, checked the initial Download action and opened each eligible disclosure without shifting its heading or the opposite column. The editor had one scroll surface and a video player of the required height above the timeline. Keyboard arrows selected content and format cards. Edit Source returned focus to the visible editor."
         }
       ],
-      "remaining": "Persistent Download History and Use Again, playlist intake, and whole-application keyboard and display-scaling acceptance remain. The header offers Download & Edit and Settings. Download, its queue and Local Media share a scroll surface. A single-video Preview can open its source in Local Media."
+      "remaining": "Completed Download History is below Local Media. History reuse, playlist intake, and whole-application keyboard and display-scaling acceptance remain. The header offers Download & Edit and Settings. Download, its queue and Local Media share a scroll surface. A single-video Preview can open its source in Local Media."
     },
     {
       "id": "desktop.settings",

@@ -216,6 +216,22 @@ pub(crate) async fn preview_download(
 }
 
 #[tauri::command]
+pub(crate) async fn list_history(
+    state: State<'_, AppState>,
+    limit: usize,
+) -> Result<lvovd_core::downloads::HistoryPage> {
+    let owner = state.downloads.clone();
+    tauri::async_runtime::spawn_blocking(move || owner.history_page(limit))
+        .await
+        .map_err(|_| {
+            AppError::new(
+                "HISTORY_READ",
+                "Could not read Download History. Try again.",
+            )
+        })?
+}
+
+#[tauri::command]
 pub(crate) async fn edit_download_source(
     state: State<'_, AppState>,
     request: EditSourceRequest,

@@ -3,9 +3,10 @@
   const native = globalThis.LVOVDNative, byId = id => document.getElementById(id);
   const download = byId('desktop-download'), downloadButton = byId('nav-download');
   const local = byId('desktop-local'), settings = byId('desktop-settings');
+  const history = byId('desktop-history');
   const settingsButton = byId('nav-settings');
   function showSection(section, current, previous) {
-    download.hidden = local.hidden = section === settings;
+    download.hidden = local.hidden = history.hidden = section === settings;
     settings.hidden = section !== settings;
     section.focus({ preventScroll: true });
     section.scrollIntoView({ block: 'start' });

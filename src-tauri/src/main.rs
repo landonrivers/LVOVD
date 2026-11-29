@@ -256,12 +256,12 @@ fn main() {
             let parent = app.path().app_cache_dir()?.join("sessions");
             let assets = Arc::new(Assets::new(&parent)?);
             let tools = tools(app.handle())?;
-            let downloads = Downloads::new(&parent, tools.clone())?;
-            let mut download_updates = downloads.subscribe();
-            let shutdown_signal = assets.cancellation();
             let config = app.path().app_config_dir()?;
             #[cfg(feature = "test-driver")]
             let config = std::env::var_os("LVOVD_DESKTOP_TEST_CONFIG").map(PathBuf::from).unwrap_or(config);
+            let downloads = Downloads::with_history(&parent, tools.clone(), config.join("completed-downloads.json"))?;
+            let mut download_updates = downloads.subscribe();
+            let shutdown_signal = assets.cancellation();
             let destinations = Arc::new(download_destination::Destinations::new(&config, app.path().download_dir().ok()));
             let processing = Processing::new(
                 (*assets).clone(),
@@ -484,6 +484,7 @@ fn main() {
             preview_download,
             edit_download_source,
             edit_saved_video,
+            list_history,
             cancel_edit_download_source,
             start_download,
             cancel_download,

@@ -12,6 +12,52 @@
   let ready = false, choosing = false, submitting = false, previewing = false;
   let openingEditor = false, intakeBusy = false;
   let destination = null, preview = null, previewGeneration = 0, revision = -1;
+  const historyList = el('desktop-history-list'), historyStatus = el('desktop-history-status');
+  const historyMore = el('desktop-history-more'), historyRetry = el('desktop-history-retry');
+  const historyRows = new Map(), dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+  let historyLimit = 20, historyRequest = 0;
+
+  async function refreshHistory() {
+    const request = ++historyRequest;
+    historyMore.disabled = historyRetry.disabled = true;
+    try {
+      const { records, hasMore } = await native.call('list_history', { limit: historyLimit });
+      if (request !== historyRequest) return;
+      const seen = new Set();
+      for (const [index, record] of records.entries()) {
+        seen.add(record.id);
+        let row = historyRows.get(record.id);
+        if (!row) {
+          row = document.createElement('li');
+          historyRows.set(record.id, row);
+          const title = child(row, 'strong');
+          title.textContent = record.title;
+          const saved = new Date(record.savedAt * 1000);
+          const summary = child(child(row, 'details'), 'summary');
+          const stamp = Number.isFinite(saved.valueOf()) ? dateFormat.format(saved) : 'Date unavailable';
+          summary.textContent = record.filenames.length === 1 ? stamp + ' · 1 file' : stamp + ' · ' + record.filenames.length + ' files';
+          const files = child(summary.parentElement, 'ul');
+          for (const name of record.filenames) child(files, 'li').textContent = name;
+        }
+        if (historyList.children[index] !== row) historyList.insertBefore(row, historyList.children[index] || null);
+      }
+      for (const [id, row] of historyRows) if (!seen.has(id)) { row.remove(); historyRows.delete(id); }
+      historyList.hidden = records.length === 0;
+      historyMore.hidden = !hasMore;
+      historyRetry.hidden = true;
+      historyStatus.classList.remove('error');
+      historyStatus.textContent = records.length ? '' : 'No completed downloads yet.';
+    } catch (error) {
+      if (request !== historyRequest) return;
+      historyStatus.textContent = error.message;
+      historyStatus.classList.add('error');
+      historyRetry.hidden = false;
+    } finally {
+      if (request === historyRequest) historyMore.disabled = historyRetry.disabled = false;
+    }
+  }
+  historyMore.onclick = () => { historyLimit += 20; refreshHistory(); };
+  historyRetry.onclick = refreshHistory;
 
   const options = globalThis.LVOVDDownloadOptions(controls);
   function controls() {
@@ -189,10 +235,12 @@
     if (snapshot.revision <= revision) return;
     revision = snapshot.revision;
     const seen = new Set();
+    let saved = false;
     for (const job of snapshot.jobs) {
       const row = rows.get(job.jobId) || createRow(job.jobId);
       rows.set(job.jobId, row); seen.add(job.jobId);
       row.title.textContent = job.title;
+      if (job.status === 'saved' && row.li.dataset.status !== 'saved') saved = true;
       row.li.dataset.status = job.status;
       const progress = job.progress;
       const stage = states[job.status] || job.status;
@@ -228,6 +276,7 @@
     }
     for (const [id, row] of rows) if (!seen.has(id)) { row.li.remove(); rows.delete(id); }
     el('download-queue').hidden = !rows.size;
+    if (saved && ready) refreshHistory();
   }
   try {
     const handshake = await globalThis.LVOVDWorkspaceTransport.ready;
@@ -244,5 +293,6 @@
     const initial = await native.call('subscribe_downloads', { request: { generation: handshake.downloadGeneration + 1 }, channel });
     connectionId = initial.connectionId; receive(initial);
     ready = true; controls();
+    refreshHistory();
   } catch (error) { message.textContent = error.message; }
 })();

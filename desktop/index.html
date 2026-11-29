@@ -19,7 +19,7 @@
     <div><h1>LVOVD</h1><p class="brand-subtitle">Landon's Very Own Video Downloader</p></div>
   </div>
   <nav aria-label="Workspace">
-    <button type="button" id="nav-download" aria-controls="desktop-download desktop-local" aria-current="location">Download &amp; Edit</button>
+    <button type="button" id="nav-download" aria-controls="desktop-download desktop-local desktop-history" aria-current="location">Download &amp; Edit</button>
     <button type="button" id="nav-settings" aria-controls="desktop-settings">Settings</button>
   </nav>
   <span id="connection" role="status">Connecting…</span>
@@ -101,6 +101,15 @@
   <section id="desktop-local" class="desktop-local" aria-labelledby="media-workspace-title" tabindex="-1">
     <button id="native-intake-cancel" class="button secondary mini" hidden>Cancel adding files</button><p id="native-intake-status" role="status" hidden></p>
     <!-- local-media -->
+  </section>
+  <section id="desktop-history" class="download-view" aria-labelledby="desktop-history-title">
+    <div class="lookup-panel">
+      <h2 id="desktop-history-title">Download History</h2>
+      <p id="desktop-history-status" class="status" role="status">Loading download history…</p>
+      <ul id="desktop-history-list" class="download-jobs" hidden></ul>
+      <button type="button" class="text-button" id="desktop-history-more" hidden>Show More</button>
+      <button type="button" class="text-button" id="desktop-history-retry" hidden>Retry</button>
+    </div>
   </section>
   <section id="desktop-settings" class="download-view" aria-labelledby="settings-heading" tabindex="-1" hidden>
     <h2 id="settings-heading">Settings</h2><h3>Download folder</h3>

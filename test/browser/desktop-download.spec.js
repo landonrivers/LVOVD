@@ -65,6 +65,10 @@ test('Download keeps the latest preview and job revision across navigation', asy
       fixture.requests.push({ name, request: args?.request });
       if (name === 'runtime_health') return Object.fromEntries(['ffmpeg','ffprobe','ytdlp','providerRuntime'].map(key => [key,{ installed:true }]));
       if (name === 'download_destination') return choices;
+      if (name === 'list_history') return { records: [
+        ...(fixture.completed || []),
+        {id:'previous', title:'Previously saved', savedAt:1700000000, filenames:['earlier.mp4']}
+      ], hasMore: false };
       if (name === 'choose_download_destination') return { id: 'second', path: '/second' };
       if (name === 'subscribe_downloads') {
         fixture.snapshot = (revision, status, progress) => args.channel.onmessage({ connectionId: 'new', snapshot: { revision, jobs: [{ ...job, status, progress,
@@ -92,6 +96,10 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await page.addScriptTag({ path: path.join(root, 'download-options.js') });
   await page.addScriptTag({ path: path.join(root, 'downloads.js') });
   await expect(page.locator('.desktop-header nav button')).toHaveText(['Download & Edit', 'Settings']);
+  const history = page.getByRole('region', {name:'Download History'});
+  await expect(history.getByText('Previously saved')).toBeVisible();
+  await history.locator('summary').click();
+  await expect(history.getByText('earlier.mp4')).toBeVisible();
   const first = 'https://example.invalid/first', second = 'https://example.invalid/second';
   const preview = page.locator('#download-preview-button');
   await page.locator('#download-url').fill(first); await preview.click();
@@ -120,8 +128,13 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await expect(meter).not.toHaveAttribute('aria-valuenow', /.+/);
   await expect(page.locator('.download-job-status')).toHaveText('Processing');
   await page.locator('#nav-settings').click();
+  await expect(history).toBeHidden();
   await page.locator('#settings-choose-folder').click();
-  await page.evaluate(() => { fixture.snapshot(7, 'saved'); fixture.snapshot(6, 'downloading', {percent: 19}); });
+  await page.evaluate(() => {
+    fixture.completed = [{id:'job-one', title:'Synthetic video', savedAt:1700000100, filenames:['video.mp4','video.info.json']}];
+    fixture.snapshot(7, 'saved');
+    fixture.snapshot(6, 'downloading', {percent: 19});
+  });
   await page.locator('#nav-download').click();
   await expect(page.locator('#download-url')).toHaveValue(second);
   await expect(page.locator('#download-preview')).toBeVisible();
@@ -131,6 +144,8 @@ test('Download keeps the latest preview and job revision across navigation', asy
   await expect(page.locator('#download-jobs')).toContainText('/first');
   await expect(page.locator('.download-job-status')).toHaveText('Saved');
   await expect(meter).toHaveAttribute('aria-valuenow', '100');
+  await expect(history.locator('#desktop-history-list > li > strong')).toHaveText(['Synthetic video', 'Previously saved']);
+  await expect(history.getByText('earlier.mp4')).toBeVisible();
   await page.getByRole('button', { name:'Show in Folder' }).click();
   const commands = await page.evaluate(() => fixture.requests.filter(r => ['start_download', 'reveal_download'].includes(r.name)));
   expect(commands).toHaveLength(2);

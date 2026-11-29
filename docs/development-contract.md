@@ -18,7 +18,7 @@ Downloading video and audio remains the product's primary purpose. Local Media e
 
 Every released v2.7 media capability and workflow is mandatory. Use the [feature parity register](v3-feature-parity.md) to map the released code, controls, tests and documentation to its native location, stage and acceptance evidence. Missing, partly ported, unintegrated or unverified capabilities block stable v3.0; rewrite difficulty does not authorize deferral. Download is the initial view. Extras Only, all companion files, subtitle/language choices, chapters, SponsorBlock and manual source formats are part of 8D acceptance.
 
-- Use one main screen ordered as Download, the active download queue, Local Media and, when integrated in 8D.4, Download History. Settings has its own view. Ordinary downloading stays available without opening a file for editing.
+- Use one main screen ordered as Download, the active download queue, Local Media and Download History. Settings has its own view. Ordinary downloading stays available without opening a file for editing.
 - Retain the released interface and interaction behavior while moving backend authority to Rust. Avoid gratuitous renaming, extra confirmation steps, or rebuilding controls without a functional reason.
 - Use one vertical scroll for the main workflow. Let the editor, review, and results take their natural height. Size the player for the available space and keep the timeline directly below it. Long lists and native option menus can scroll inside their controls. Check reachability, keyboard focus, scaling and contrast at 1280×720 and 960×640.
 - The header offers **Download & Edit** and **Settings**. Local Media sits below Download in the shared workflow. **Edit Source Video** moves focus directly to Local Media.
