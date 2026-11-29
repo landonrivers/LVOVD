@@ -1,25 +1,28 @@
-name: Desktop foundation
+name: Desktop CI
 
 on:
   pull_request:
-    branches: [master, staging/v3-desktop]
-    types: [opened, reopened, synchronize, ready_for_review]
+    branches: [staging/v3-desktop]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
   push:
-    branches: [master, staging/v3-desktop]
-  workflow_dispatch:
+    branches: [staging/v3-desktop]
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  group: desktop-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  parity:
-    name: Feature preservation contract
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+  staging:
+    name: Staging CI
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      package: ${{ steps.route.outputs.package }}
+      seed: ${{ steps.route.outputs.seed }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -27,25 +30,78 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
-      - name: Validate inventory, released references and release readiness
-        run: node scripts/check-feature-parity.cjs --baseline-files
-      - name: Prevent silent loss against base and previous head
+      - name: Select checks for this change
+        id: route
+        run: node scripts/ci-route.cjs
+      - name: Check parity, routing and changed lines
         env:
-          PARITY_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          PARITY_PREVIOUS_SHA: ${{ github.event.before }}
+          BASE: ${{ steps.route.outputs.base }}
+          PREVIOUS: ${{ github.event.before }}
         run: |
-          for revision in "$PARITY_BASE_SHA" "$PARITY_PREVIOUS_SHA"; do
-            if [[ -n "$revision" && "$revision" != 0000000000000000000000000000000000000000 ]]; then
-              node scripts/check-feature-parity.cjs --base-ref "$revision"
+          node scripts/check-feature-parity.cjs --baseline-files
+          for rev in "$BASE" "$PREVIOUS"; do
+            if [[ -n "$rev" && "$rev" != 0000000000000000000000000000000000000000 ]]; then
+              node scripts/check-feature-parity.cjs --base-ref "$rev"
             fi
           done
-      - name: Exercise invalid evidence and release-blocking cases
-        run: node --test test/feature-parity.test.js
+          if [[ -n "$BASE" ]]; then git diff --check "$BASE" HEAD; fi
+          node --test test/ci-route.test.cjs test/feature-parity.test.js
+      - name: Install JavaScript test dependencies
+        if: steps.route.outputs.js == 'true' || steps.route.outputs.ui == 'true'
+        run: npm ci
+      - name: Fast JavaScript regressions
+        if: steps.route.outputs.js == 'true'
+        run: npm run check
+      - name: Desktop interface checks
+        if: steps.route.outputs.ui == 'true'
+        env:
+          LVOVD_DESKTOP_UI_ONLY: '1'
+        run: |
+          npx playwright install --with-deps --only-shell chromium
+          npx playwright test test/browser/desktop-download.spec.js test/browser/desktop-foundation.spec.js
+      - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+        if: steps.route.outputs.rust == 'true'
+        with:
+          shared-key: linux-core
+      - name: Rust core checks
+        if: steps.route.outputs.rust == 'true'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y ffmpeg
+          export LVOVD_DESKTOP_FFMPEG="$(command -v ffmpeg)" LVOVD_DESKTOP_FFPROBE="$(command -v ffprobe)" LVOVD_DESKTOP_NODE="$(command -v node)"
+          cargo fmt --all -- --check
+          cargo test --locked -p lvovd-core -p lvovd-media-ipc --lib
+
+  seed:
+    name: Seed media tools (${{ matrix.os }})
+    needs: staging
+    if: needs.staging.outputs.seed == 'true'
+    strategy:
+      matrix:
+        os: [windows-latest, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/media-tools
+        with:
+          seed: 'true'
+
+  package:
+    name: Staging ZIP
+    needs: staging
+    if: needs.staging.outputs.package == 'true' && github.base_ref != 'master'
+    runs-on: windows-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/windows-zip
 
   native:
+    needs: staging
     name: Native playback (${{ matrix.os }})
-    needs: parity
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: github.event_name == 'pull_request' && github.base_ref == 'master'
     strategy:
       fail-fast: false
       matrix:
@@ -76,42 +132,8 @@ jobs:
       - name: Build verified Linux media tools
         if: runner.os == 'Linux'
         run: bash scripts/ci-ffmpeg-linux.sh
-      - name: macOS media build prerequisites
-        if: runner.os == 'macOS'
-        run: brew install nasm automake autoconf libtool pkgconf
-      - name: Identify the media build inputs
+      - uses: ./.github/actions/media-tools
         if: runner.os != 'Linux'
-        id: media-key
-        shell: pwsh
-        env:
-          MEDIA_RECIPE: ${{ hashFiles('distribution/media-tools/**', 'scripts/desktop-media-tools.ps1') }}
-        run: |
-          "key=desktop-media-v1-${{ matrix.os }}-${{ runner.arch }}-$env:ImageVersion-$env:MEDIA_RECIPE" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-      - name: Restore media compiler outputs and source archives
-        if: runner.os != 'Linux'
-        id: media-cache
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          key: ${{ steps.media-key.outputs.key }}
-          path: |
-            outputs/portable-inputs/binary-cache
-            outputs/portable-inputs/vcpkg/downloads/*.tar.gz
-            outputs/portable-inputs/vcpkg/downloads/*.tar.xz
-            outputs/portable-inputs/vcpkg/downloads/*.tar.bz2
-      - name: Build locked Windows and macOS media tools
-        if: runner.os != 'Linux'
-        shell: pwsh
-        run: ./scripts/desktop-media-tools.ps1 -IncludeSources:($IsWindows)
-      - name: Save verified media build inputs for this image and recipe
-        if: runner.os != 'Linux' && steps.media-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          key: ${{ steps.media-key.outputs.key }}
-          path: |
-            outputs/portable-inputs/binary-cache
-            outputs/portable-inputs/vcpkg/downloads/*.tar.gz
-            outputs/portable-inputs/vcpkg/downloads/*.tar.xz
-            outputs/portable-inputs/vcpkg/downloads/*.tar.bz2
       - name: Stage verified yt-dlp and provider runtime before core and webview tests
         shell: pwsh
         run: |
@@ -128,6 +150,7 @@ jobs:
           cache-on-failure: true
       - run: npm ci
       - name: Rust formatting
+        if: runner.os == 'Linux'
         run: npm run fmt:desktop
       - name: Rust checks
         run: npm run check:desktop
@@ -148,44 +171,15 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: '1'
           GST_DEBUG: '2'
         run: xvfb-run -a dbus-run-session -- npm run test:desktop:native
+      - name: Build and exercise the Windows promotion ZIP
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-zip
+        with:
+          extended: 'true'
+          directory: outputs/portable-revision
       - name: Build without test controls
+        if: runner.os != 'Windows'
         run: node scripts/desktop.cjs build
-      - name: Check out only committed sources for the Windows review ZIP
-        if: runner.os == 'Windows'
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.sha }}
-          path: outputs/portable-revision
-          persist-credentials: false
-      - name: Build and check Windows portable review ZIP
-        if: runner.os == 'Windows'
-        env:
-          LVOVD_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        shell: pwsh
-        working-directory: outputs/portable-revision
-        run: |
-          # Only share the verified media sources, ABI cache and pinned downloads.
-          # Generated files from the debug build and UI tests stay in the first checkout.
-          New-Item -ItemType Directory -Path outputs | Out-Null
-          New-Item -ItemType Junction -Path outputs/portable-inputs -Target "$env:GITHUB_WORKSPACE/outputs/portable-inputs" | Out-Null
-          ./scripts/package-windows.ps1
-      - name: Exercise extracted ZIP without development tools
-        if: runner.os == 'Windows'
-        shell: pwsh
-        working-directory: outputs/portable-revision
-        run: ./scripts/test-windows-portable.ps1 -Download
-      - name: Attach Windows review ZIP and verification receipt
-        if: runner.os == 'Windows'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: LVOVD-Windows-x64-review
-          path: |
-            outputs/portable-revision/outputs/windows-portable/LVOVD-Windows-x64-review.zip
-            outputs/portable-revision/outputs/windows-portable/LVOVD-Windows-x64-review.zip.sha256
-            outputs/portable-revision/outputs/windows-portable/receipt.json
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 14
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -194,3 +188,15 @@ jobs:
             desktop/test-results/*.png
             desktop/test-results/*.log
           retention-days: 14
+
+  acceptance:
+    name: Check promotion results
+    if: always() && github.event_name == 'pull_request' && github.base_ref == 'master'
+    needs: [staging, native]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require successful native matrix and extended ZIP
+        env:
+          PARITY: ${{ needs.staging.result }}
+          PLATFORMS: ${{ needs.native.result }}
+        run: '[[ "$PARITY" == success && "$PLATFORMS" == success ]]'

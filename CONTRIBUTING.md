@@ -8,7 +8,7 @@ Read [the development contract](docs/development-contract.md) before making chan
 
 ### Rust desktop preview
 
-Desktop migration PRs target `staging/v3-desktop`, not `master`. Branch each stage from the latest accepted staging commit and keep one reviewable PR per stage. The released application stays on `master` until the complete migration is accepted and promotion is separately authorized. Both reference and native CI gates run on staging.
+Desktop migration PRs target `staging/v3-desktop`. Branch each stage from the latest accepted staging commit and keep one reviewable PR per stage. The released application stays on `master` until the complete migration is accepted and promotion is separately authorized.
 
 Follow [desktop setup and current limitations](docs/desktop-foundation.md). Run `npm ci` and `npm run build:desktop` to compile, then open `target/debug/lvovd.exe` on Windows. The built app starts directly without a batch file or Node wrapper. `npm run dev:desktop` is an optional compile-and-run command for development. Do not open `desktop/index.html` or `desktop/dist/index.html` as the application: those are internal interface assets and cannot provide native operations in Chrome.
 
@@ -24,11 +24,25 @@ Normal builds omit the test driver. Debug builds resolve installed tools themsel
 
 LVOVD has no third-party Node runtime dependencies. Normal startup does not require installing browser-test tooling.
 
+## Hosted CI
+
+| Event | Jobs |
+|---|---|
+| Draft PR to desktop staging, or ordinary staging push | One Linux job validates parity, routing and changed lines. |
+| Ready PR to desktop staging | The same job adds desktop Chromium tests, Rust library tests and formatting, or fast reference tests according to the changed files. Packaging changes also build and smoke-test the Windows ZIP. |
+| Maintainer requests a ZIP | Apply the `build-windows-zip` label to the staging PR. This builds the current revision once. Remove and reapply the label to request a later build. |
+| Pinned media recipe reaches staging | Seed Windows and both macOS media caches from the accepted recipe. |
+| Ready promotion PR from this repository's desktop staging branch into `master` | Run the full reference suites, all four native playback jobs and the extended Windows ZIP acceptance. The required `Verify` check depends on all results. |
+
+Require `Staging CI` and `Staging ZIP` from GitHub Actions on `staging/v3-desktop`. A skipped ZIP is expected for ordinary changes. Use the local build for quick Windows interface feedback. The staging workflow summary lists the selected checks. Packaging summaries show the cache key, hit or miss, elapsed build time and tested ZIP checksum. Measure ordinary staging duration on the next real PRs; the warm-run target is under five minutes.
+
+For a staging maintenance run, dispatch `verify.yml` at ref `staging/v3-desktop` with `seed_media=true` or `windows_zip=true`. The PR label works while the desktop workflow exists only on staging. Cache misses still build and verify the pinned sources. The release Cargo cache stores dependencies separately from native debug builds.
+
 ## Validation
 
 During draft development, run the smallest local check that exercises the change. For a layout or copy edit, check the affected screen at desktop and narrow widths. For a media decision, run the specific policy or generated-media case. For a native handoff, exercise one representative acquisition in the app and count transfers. Bundle related fixes into a push after the focused check passes.
 
-Draft PRs targeting desktop staging run the parity contract on one Linux runner. Marking the PR ready for review runs the full reference suites and four native platform jobs. Further pushes to a ready PR repeat those gates. Use a local review ZIP when checking packaging during draft development. Reuse the same built executable while diagnosing test automation. When a hosted check fails, inspect its failed step before scheduling another run. An evidence-only follow-up on a draft can cite the already-tested application revision.
+Use a local review ZIP when checking packaging during draft development. Reuse the same built executable while diagnosing test automation. When a hosted check fails, inspect its failed step before scheduling another run. An evidence-only follow-up on a draft can cite the already-tested application revision.
 
 For full reference validation before review, run:
 

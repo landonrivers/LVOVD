@@ -4,31 +4,47 @@ on:
   push:
     branches:
       - master
-      - staging/v3-desktop
       - roadmap/7-local-convert-staging
   workflow_dispatch:
+    inputs:
+      seed_media:
+        description: Seed pinned media tools on staging/v3-desktop
+        type: boolean
+        default: false
+      windows_zip:
+        description: Build a Windows review ZIP from staging/v3-desktop
+        type: boolean
+        default: false
   pull_request:
     branches:
       - master
-      - staging/v3-desktop
       - roadmap/7-local-convert-staging
     types:
       - opened
       - reopened
       - synchronize
       - ready_for_review
+      - converted_to_draft
 
 permissions:
   contents: read
 
 concurrency:
-  group: verify-${{ github.ref }}
+  group: verify-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  maintenance:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging/v3-desktop'
+    uses: ./.github/workflows/desktop.yml
+
+  promotion:
+    if: github.event_name == 'pull_request' && github.base_ref == 'master' && github.head_ref == 'staging/v3-desktop' && github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft
+    uses: ./.github/workflows/desktop.yml
+
   verify:
-    name: Verify
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    name: Reference tests
+    if: (github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/staging/v3-desktop') && (github.event_name != 'pull_request' || github.base_ref != 'master' || github.head_ref != 'staging/v3-desktop' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
@@ -66,7 +82,7 @@ jobs:
 
   windows-launcher:
     name: Windows launcher and yt-dlp manager
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    if: (github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/staging/v3-desktop') && (github.event_name != 'pull_request' || github.base_ref != 'master' || github.head_ref != 'staging/v3-desktop' || !github.event.pull_request.draft)
     runs-on: windows-latest
     timeout-minutes: 10
 
@@ -81,3 +97,19 @@ jobs:
 
       - name: Verify Windows launcher, yt-dlp manager, and workspace cleanup behavior
         run: node --test test/runtime-version.test.js test/runtime-health.test.js test/launcher.test.js test/ytdlp-manager.test.js test/local-media-input.test.js test/ytdlp-isolation.test.js test/media-workspace.test.js test/media-workspace-api.test.js test/workspace-cleanup.test.js test/media-inspection.test.js test/ffmpeg-capabilities.test.js test/conversion-compatibility.test.js test/conversion-assessment.test.js test/conversion-workspace.test.js test/conversion-ui.test.js test/conversion-plan.test.js test/conversion-lifecycle.test.js test/edited-conversion.test.js test/local-audio.test.js test/processing-plan.test.js test/processing-workspace.test.js test/processing-profile.test.js test/local-processing-queue.test.js test/local-processing-api.test.js test/playlist-intake.test.js test/playlist-intake-api.test.js
+
+  required:
+    name: Verify
+    needs: [verify, windows-launcher, promotion]
+    if: always() && (github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/staging/v3-desktop')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require reference checks and promotion acceptance
+        env:
+          REFERENCE: ${{ needs.verify.result }}
+          WINDOWS: ${{ needs.windows-launcher.result }}
+          NATIVE: ${{ needs.promotion.result }}
+          PROMOTING: ${{ github.event_name == 'pull_request' && github.base_ref == 'master' && github.head_ref == 'staging/v3-desktop' && github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          [[ "$REFERENCE" == success && "$WINDOWS" == success ]]
+          if [[ "$PROMOTING" == true ]]; then [[ "$NATIVE" == success ]]; fi

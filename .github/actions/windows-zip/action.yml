@@ -1,0 +1,68 @@
+name: Build and test the Windows release ZIP
+description: Package a clean checkout and exercise that exact archive
+inputs:
+  directory:
+    description: Clean package checkout under the workspace
+    default: '.'
+  extended:
+    description: Include release acceptance scenarios
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Check out the tested revision separately from the native test build
+      if: inputs.directory != '.'
+      uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      with:
+        ref: ${{ github.sha }}
+        path: ${{ inputs.directory }}
+        persist-credentials: false
+    - name: Reuse verified media inputs from the native gate
+      if: inputs.directory != '.'
+      shell: pwsh
+      working-directory: ${{ inputs.directory }}
+      run: |
+        New-Item -ItemType Directory -Path outputs -Force | Out-Null
+        New-Item -ItemType Junction -Path outputs/portable-inputs -Target "$env:GITHUB_WORKSPACE/outputs/portable-inputs" | Out-Null
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+      if: inputs.directory == '.'
+      with:
+        node-version: '24'
+    - uses: ./.github/actions/media-tools
+      if: inputs.directory == '.'
+      with:
+        restore-only: 'true'
+    - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
+      with:
+        shared-key: windows-release-x86_64-pc-windows-msvc-crt-static
+        workspaces: ${{ inputs.directory }} -> target
+        cache-workspace-crates: 'false'
+    - name: Build ZIP from clean sources
+      working-directory: ${{ inputs.directory }}
+      env:
+        LVOVD_REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      shell: pwsh
+      run: |
+        $elapsed = [Diagnostics.Stopwatch]::StartNew()
+        ./scripts/package-windows.ps1
+        "Windows package: $([int]$elapsed.Elapsed.TotalSeconds) seconds" >> $env:GITHUB_STEP_SUMMARY
+    - name: Exercise extracted ZIP without development tools
+      working-directory: ${{ inputs.directory }}
+      shell: pwsh
+      env:
+        EXTENDED: ${{ inputs.extended }}
+      run: |
+        if ($env:EXTENDED -eq 'true') { ./scripts/test-windows-portable.ps1 -Download }
+        else { ./scripts/test-windows-portable.ps1 -Smoke }
+        $receipt = Get-Content -Raw outputs/windows-portable/receipt.json | ConvertFrom-Json
+        "Tested ZIP SHA-256: $($receipt.archiveSha256)" >> $env:GITHUB_STEP_SUMMARY
+    - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      with:
+        name: LVOVD-Windows-x64-review
+        path: |
+          ${{ inputs.directory }}/outputs/windows-portable/LVOVD-Windows-x64-review.zip
+          ${{ inputs.directory }}/outputs/windows-portable/LVOVD-Windows-x64-review.zip.sha256
+          ${{ inputs.directory }}/outputs/windows-portable/receipt.json
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 7
