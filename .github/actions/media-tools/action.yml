@@ -1,0 +1,69 @@
+name: Pinned media tools
+description: Restore ABI-keyed vcpkg packages and verified source archives
+inputs:
+  seed:
+    description: Save refreshed inputs on trusted staging
+    default: 'false'
+  restore-only:
+    description: Let the Windows packaging script perform the build and source checks
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Determine media build compatibility
+      id: inputs
+      shell: pwsh
+      env:
+        RECIPE: ${{ hashFiles('distribution/media-tools/**', 'scripts/desktop-media-tools.ps1', '.github/actions/media-tools/action.yml') }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if ($IsWindows) {
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $compiler = (Get-Content -Raw -LiteralPath (Join-Path $vs 'VC/Auxiliary/Build/Microsoft.VCToolsVersion.default.txt')).Trim()
+        } else {
+          $compiler = (& xcrun clang --version | Select-Object -First 1) -replace '[^a-zA-Z0-9.-]', '_'
+        }
+        if (!$compiler) { throw 'Could not identify the media compiler.' }
+        $prefix = "media-v2-$env:RUNNER_OS-$env:RUNNER_ARCH-$env:RECIPE-"
+        "prefix=$prefix" >> $env:GITHUB_OUTPUT
+        "key=$prefix$compiler" >> $env:GITHUB_OUTPUT
+    - name: Restore media packages and corresponding sources
+      id: cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        key: ${{ steps.inputs.outputs.key }}
+        restore-keys: ${{ steps.inputs.outputs.prefix }}
+        path: |
+          outputs/portable-inputs/binary-cache
+          outputs/portable-inputs/vcpkg/downloads/*.tar.gz
+          outputs/portable-inputs/vcpkg/downloads/*.tar.xz
+          outputs/portable-inputs/vcpkg/downloads/*.tar.bz2
+    - name: Report cache selection
+      shell: pwsh
+      env:
+        MATCH: ${{ steps.cache.outputs.cache-matched-key }}
+        KEY: ${{ steps.inputs.outputs.key }}
+      run: |
+        if ($env:MATCH -eq $env:KEY) { $result = 'exact hit' }
+        elseif ($env:MATCH) { $result = 'compatible recipe fallback; vcpkg checks individual ABIs' }
+        else { $result = 'miss; no accessible cache for this platform and recipe' }
+        "Media cache: $result ($env:KEY)" >> $env:GITHUB_STEP_SUMMARY
+    - name: Install macOS media build prerequisites
+      if: runner.os == 'macOS' && (inputs.seed != 'true' || steps.cache.outputs.cache-hit != 'true')
+      shell: bash
+      run: brew install nasm automake autoconf libtool pkgconf
+    - name: Prepare pinned tools
+      if: inputs.restore-only != 'true' && (inputs.seed != 'true' || steps.cache.outputs.cache-hit != 'true')
+      shell: pwsh
+      run: ./scripts/desktop-media-tools.ps1 -IncludeSources:($IsWindows)
+    - name: Save trusted staging cache
+      if: inputs.seed == 'true' && github.ref == 'refs/heads/staging/v3-desktop' && github.event_name != 'pull_request' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      with:
+        key: ${{ steps.inputs.outputs.key }}
+        path: |
+          outputs/portable-inputs/binary-cache
+          outputs/portable-inputs/vcpkg/downloads/*.tar.gz
+          outputs/portable-inputs/vcpkg/downloads/*.tar.xz
+          outputs/portable-inputs/vcpkg/downloads/*.tar.bz2
