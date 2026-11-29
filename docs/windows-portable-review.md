@@ -13,7 +13,9 @@ Use PowerShell 7 on a Windows x64 workstation with Git, Node 24, the repository 
 ./scripts/test-windows-portable.ps1
 ```
 
-The ZIP, hash and direct-launch receipt are under `outputs/windows-portable`. The smoke test checks every included file, opens the extracted program with a system-only PATH from another working directory, confirms that its window opens and that its process tree has zero TCP listeners, then closes the window normally. Actions builds the release from a fresh checkout of the tested revision. It drives the release window through Windows accessibility, previews and downloads a synthetic HTTP fixture, inspects the saved streams with the packaged FFprobe, and fully decodes the saved audio and video with the packaged FFmpeg. The fixture server runs in the test harness.
+The ZIP, hash and direct-launch receipt are under `outputs/windows-portable`. The smoke test checks every included file, opens the extracted program with a system-only PATH from another working directory, confirms that its window opens and that its process tree has zero TCP listeners, then closes the window normally. Actions builds the release from a fresh checkout of the tested revision. The routine `-Smoke` check also drives the release window through Windows accessibility, previews and downloads a synthetic HTTP fixture, inspects the saved streams with the packaged FFprobe, and fully decodes the saved audio and video with the packaged FFmpeg. The fixture server runs in the test harness.
+
+Use the **release_acceptance** input on a manual Desktop foundation workflow run to select `-Download`, which runs the extended packaged scenarios available on the tested revision. Keep packaged chapter, caption, profile and Edit Source coverage in this mode as those scenarios land. The native test matrix covers those workflows during routine development as each feature is integrated.
 
 ## What goes into the ZIP
 

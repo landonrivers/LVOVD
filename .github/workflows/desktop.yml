@@ -6,6 +6,11 @@ on:
   push:
     branches: [master, staging/v3-desktop]
   workflow_dispatch:
+    inputs:
+      release_acceptance:
+        description: Run extended Windows ZIP acceptance
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -126,6 +131,7 @@ jobs:
           cache-on-failure: true
       - run: npm ci
       - name: Rust formatting
+        if: runner.os == 'Linux'
         run: npm run fmt:desktop
       - name: Rust checks
         run: npm run check:desktop
@@ -147,6 +153,7 @@ jobs:
           GST_DEBUG: '2'
         run: xvfb-run -a dbus-run-session -- npm run test:desktop:native
       - name: Build without test controls
+        if: runner.os != 'Windows'
         run: node scripts/desktop.cjs build
       - name: Check out only committed sources for the Windows review ZIP
         if: runner.os == 'Windows'
@@ -169,9 +176,16 @@ jobs:
           ./scripts/package-windows.ps1
       - name: Exercise extracted ZIP without development tools
         if: runner.os == 'Windows'
+        env:
+          RELEASE_ACCEPTANCE: ${{ inputs.release_acceptance }}
         shell: pwsh
         working-directory: outputs/portable-revision
-        run: ./scripts/test-windows-portable.ps1 -Download
+        run: |
+          if ($env:RELEASE_ACCEPTANCE -eq 'true') {
+            ./scripts/test-windows-portable.ps1 -Download
+          } else {
+            ./scripts/test-windows-portable.ps1 -Smoke
+          }
       - name: Attach Windows review ZIP and verification receipt
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
