@@ -37,7 +37,12 @@
     <p id="download-message" role="status" aria-live="polite"></p>
     <section id="download-preview" class="download-card" hidden>
       <img id="download-artwork" alt="" hidden>
-      <div><h3 id="download-title"></h3><p id="download-facts"></p>
+      <div>
+        <div class="download-preview-heading">
+          <h3 id="download-title"></h3>
+          <button type="button" class="text-button" id="download-clear" aria-label="Clear download preview">Clear</button>
+        </div>
+        <p id="download-facts"></p>
         <fieldset id="download-playlist" hidden>
           <legend>Playlist items</legend>
           <div class="playlist-controls">
@@ -105,8 +110,18 @@
         <p id="download-edit-note" class="help"></p>
       </div>
     </section>
+    <p id="download-failure-notice" class="status error" role="status" hidden>Download failed. <a href="#desktop-history">See Download History for details</a>.</p>
     <section id="download-queue" aria-labelledby="download-queue-heading" hidden>
-      <h3 id="download-queue-heading">Download queue</h3><ul id="download-jobs" class="download-jobs"></ul>
+      <div class="download-queue-header">
+        <h3 id="download-queue-heading">Download queue</h3>
+        <nav id="download-queue-pages" aria-label="Download queue pages" hidden>
+          <button type="button" class="text-button" id="download-queue-previous">Previous</button>
+          <span id="download-queue-page" role="status"></span>
+          <button type="button" class="text-button" id="download-queue-next">Next</button>
+        </nav>
+      </div>
+      <p id="download-queue-error" class="status error" role="status" hidden></p>
+      <ul id="download-jobs" class="download-jobs"></ul>
     </section>
   </section>
   <section id="desktop-local" class="desktop-local" aria-labelledby="media-workspace-title" tabindex="-1">

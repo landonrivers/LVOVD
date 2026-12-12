@@ -14,6 +14,8 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
   const assets = new Map([['/fixture.mp4',video], ...extraAssets]);
   assets.set('/playlist-first.mp4', video);
   assets.set('/playlist-second.mp4', video);
+  assets.set('/playlist-third.mp4', video);
+  let playlistItems = ['first', 'second'];
   let dash;
   if (ffmpeg) {
     dash = fs.mkdtempSync(path.join(require('node:os').tmpdir(),'lvovd-dash-'));
@@ -33,7 +35,7 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
       const origin = 'http://127.0.0.1:' + server.address().port;
       response.writeHead(200, { 'Content-Type': 'text/html' });
       response.end('<!doctype html><title>Playlist fixture</title>' +
-        ['first', 'second'].map(item => '<video src="' + origin + '/playlist-' + item + '.mp4"></video>').join(''));
+        playlistItems.map(item => '<video src="' + origin + '/playlist-' + item + '.mp4"></video>').join(''));
       return;
     }
     // Read the same observed track counts from a separate packaged-app test
@@ -93,6 +95,7 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
   return {
     url: 'http://127.0.0.1:' + server.address().port + '/fixture.mp4',
     playlist: 'http://127.0.0.1:' + server.address().port + '/playlist',
+    setPlaylistItems(items) { playlistItems = items; },
     dash: dash && 'http://127.0.0.1:' + server.address().port + '/dash/fixture.mpd',
     hold() { hold = true; },
     holdMedia() { holdMedia = true; },
@@ -105,6 +108,24 @@ async function startProvider(video, ffmpeg, extraAssets = []) {
       if (dash) fs.rmSync(dash,{recursive:true,force:true});
     }
   };
+}
+
+async function expectDownloadFailure(browser) {
+  const jobs = () => browser.execute(() => Array.from(document.querySelectorAll('#download-jobs > li'), row => row.dataset.jobId));
+  const before = await jobs();
+  const newest = () => browser.execute(() => {
+    const summary = document.querySelector('#desktop-history-list > li:first-child summary');
+    return summary && { id:summary.id, label:summary.textContent, reason:summary.nextElementSibling.textContent };
+  });
+  const previous = (await newest())?.id;
+  await browser.$('#download-start').click();
+  await browser.waitUntil(async () => {
+    const latest = await newest();
+    return latest && latest.id !== previous && latest.label.startsWith('Failed ·');
+  }, { timeout: 90000, timeoutMsg: 'Failed download did not appear in History' });
+  assert.deepEqual(await jobs(), before);
+  assert.ok(await browser.$('#download-failure-notice').isDisplayed());
+  return (await newest()).reason;
 }
 
 async function playlistScenario(browser, provider, destination, ffprobe) {
@@ -124,6 +145,7 @@ async function playlistScenario(browser, provider, destination, ffprobe) {
     const height = document.getElementById('dl-height');
     height.value = '360';
     height.dispatchEvent(new Event('change', { bubbles: true }));
+    document.getElementById('dl-metadata').click();
   });
   const priorFiles = new Set(fs.readdirSync(destination));
   await browser.$('#download-start').click();
@@ -139,6 +161,134 @@ async function playlistScenario(browser, provider, destination, ffprobe) {
     assert.equal(streams.find(stream => stream.codec_type === 'video').height, 360);
   }
   console.log('PASS native playlist selection, resolution and two verified saved videos');
+
+  await wait(() => browser.execute(() => {
+    const rows = document.querySelectorAll('#desktop-history-list > li');
+    return rows.length === 1 && rows[0].querySelectorAll('details ul > li').length === 4;
+  }), 'Both playlist videos and companions must share one History row');
+  const before = provider.mediaReads();
+  provider.setPlaylistItems(['third', 'second']);
+  try {
+    await browser.execute(() => {
+      const actions = document.querySelectorAll('#desktop-history-list > li button');
+      [...actions].find(button => button.textContent === 'Use Again').click();
+    });
+    await wait(() => browser.execute(() => /1 previously selected item is unavailable/.test(document.getElementById('download-message').textContent)),
+      'Use Again must report the missing playlist item');
+    const restored = await browser.execute(() => ({
+      url: document.getElementById('download-url').value,
+      selected: [...document.querySelectorAll('#playlist-entries input')].map(input => input.checked),
+      profile: document.getElementById('dl-profile-maximum').checked,
+      height: document.getElementById('dl-height').value,
+      metadata: document.getElementById('dl-metadata').checked,
+      jobs: document.querySelector('#download-jobs').childElementCount
+    }));
+    assert.deepEqual(restored, {url: provider.playlist, selected: [false, true], profile: true, height: '360', metadata: true, jobs: 2});
+    assert.deepEqual(provider.mediaReads(), before, 'Use Again must never fetch media or enqueue a download');
+  } finally {
+    provider.setPlaylistItems(['first', 'second']);
+  }
+  console.log('PASS native playlist History grouped both saves and refreshed matching items and choices without downloading');
+}
+
+async function playlistIntakeScenario(browser, provider, destination) {
+  const wait = (test, timeoutMsg) => browser.waitUntil(test, { timeout: 45000, timeoutMsg });
+  const clickImport = async () => {
+    const activated = await browser.execute(() => {
+      const button = document.getElementById('download-edit-source');
+      button.scrollIntoView({block: 'center', behavior: 'instant'});
+      const bounds = button.getBoundingClientRect();
+      const hit = document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+      if (button.disabled || !button.contains(hit)) return false;
+      button.click();
+      return true;
+    });
+    assert.ok(activated, 'The playlist import button must be enabled and reachable');
+  };
+  const status = () => browser.execute(() => document.getElementById('native-intake-status').textContent);
+  const before = await browser.execute(() => ({
+    jobs: document.querySelector('#download-jobs').childElementCount,
+    history: document.querySelector('#desktop-history-list').childElementCount
+  }));
+  const exports = fs.readdirSync(destination);
+  await browser.$('#download-url').setValue(provider.playlist);
+  await browser.$('#download-preview-button').click();
+  await wait(async () => (await browser.$$('#playlist-entries input')).length === 2, 'Playlist items did not appear');
+  await wait(() => browser.execute(() => document.getElementById('download-edit-source').textContent === 'Add Selected to Local Media'), 'Playlist action did not update');
+  await browser.$('#playlist-none').click();
+  await wait(() => browser.execute(() => document.getElementById('download-edit-source').disabled), 'An empty playlist selection must block import');
+  await browser.$('#playlist-all').click();
+  await browser.$('#dl-maximum-title').click();
+  await browser.execute(() => {
+    const height = document.getElementById('dl-height');
+    height.value = '360';
+    height.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  const counts = provider.mediaReads();
+  provider.holdMedia();
+  try {
+    await clickImport();
+    await wait(async () => {
+      const note = await status();
+      assert.ok(!note || note.startsWith('Adding playlist videos'), note);
+      return provider.held() > 0;
+    }, 'The first playlist video did not start transferring');
+    await wait(() => browser.execute(() => !document.getElementById('native-intake-cancel').hidden), 'Playlist import needs a reachable cancel action');
+    await browser.execute(() => document.getElementById('native-intake-cancel').click());
+    await wait(async () => /cancelled/i.test(await status()), 'The playlist did not report cancellation');
+    assert.equal(await browser.execute(() => document.getElementById('processing-file-list').length), 0, 'A cancelled transfer must not publish an editable source');
+    assert.equal(provider.mediaReads()['/playlist-second.mp4'], counts['/playlist-second.mp4'], 'Cancellation must leave the next item unstarted');
+  } finally {
+    provider.release();
+  }
+
+  await browser.execute(() => document.getElementById('nav-download').click());
+  await wait(() => browser.execute(() => !document.getElementById('download-edit-source').disabled), 'A cancelled batch must release intake');
+  provider.holdMedia();
+  try {
+    await clickImport();
+    await wait(async () => provider.held() > 0 && (await browser.$$('#processing-file-list option')).length === 2,
+      'The active and waiting playlist sources must appear in the Files list');
+    const labels = await browser.execute(() => [...document.querySelector('#processing-file-list').options].map(option => option.textContent));
+    assert.match(labels[0], /acquiring$/);
+    assert.match(labels[1], /waiting$/);
+    await browser.execute(() => {
+      const files = document.getElementById('processing-file-list');
+      files.selectedIndex = 1;
+      files.dispatchEvent(new Event('change', { bubbles: true }));
+      const confirm = window.confirm;
+      window.confirm = () => true;
+      try { document.getElementById('workspace-discard').click(); }
+      finally { window.confirm = confirm; }
+    });
+    await wait(async () => /stopped after an importing file was removed/i.test(await status()), 'Removing a waiting file must stop the batch');
+    await wait(async () => (await browser.$$('#processing-file-list option')).length === 0, 'Removed pending files must leave the Files list');
+    assert.equal(provider.mediaReads()['/playlist-second.mp4'], counts['/playlist-second.mp4'], 'The removed item must never reach the provider');
+  } finally {
+    provider.release();
+  }
+
+  await browser.execute(() => document.getElementById('nav-download').click());
+  await wait(() => browser.execute(() => !document.getElementById('download-edit-source').disabled), 'A cancelled batch must release intake');
+  await clickImport();
+  await wait(async () => (await status()) === 'Added 2 of 2 playlist videos.', 'The two playlist sources did not arrive');
+  const after = await browser.execute(() => {
+    const { entries, selectedId } = window.LVOVDLocalWorkspace.collectionState();
+    return {
+      selectedId,
+      sources: entries.map(({ workspace }) => ({ id: workspace.id, height: workspace.inspection.video.height })),
+      jobs: document.querySelector('#download-jobs').childElementCount,
+      history: document.querySelector('#desktop-history-list').childElementCount
+    };
+  });
+  assert.equal(after.sources.length, 2);
+  assert.deepEqual(after.sources.map(source => source.height), [360, 360]);
+  assert.equal(after.selectedId, after.sources[0].id);
+  assert.equal(after.jobs, before.jobs);
+  assert.equal(after.history, before.history);
+  assert.deepEqual(fs.readdirSync(destination), exports);
+  console.log('PASS native playlist intake, cancellation and two editable sources without exports or History entries');
 }
 
 async function downloadScenario(browser, provider, destination, ffprobe, evidence, ffmpeg, localExports) {
@@ -259,10 +409,7 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
   await preview();
   await browser.$('#dl-extras summary').click();
   await browser.$('#dl-metadata').click();
-  await browser.$('#download-start').click();
-  await wait(async () => (await browser.$$('#download-jobs li[data-status="saved"]')).length===3, 'Media and companion save did not complete');
-  const names=await browser.execute(()=>Array.from(
-    document.querySelector('#download-jobs li:last-child select').options,option=>option.textContent));
+  const names = await finish('saved');
   assert.equal(names.length,2);
   assert.ok(names[0].endsWith('.mp4') && names[1].endsWith('.info.json'));
   for(const name of names) assert.ok(fs.statSync(path.join(destination,name)).size>0);
@@ -294,23 +441,34 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
       assert.equal(await choose('dl-profile','maximum'),'maximum');
       assert.equal(await choose('dl-height','360'),'360');
     }
-    const count=(await browser.$$('#download-jobs li[data-status="saved"]')).length;
-    await browser.$('#download-start').click();
-    await wait(async ()=>(await browser.$$('#download-jobs li[data-status="saved"]')).length===count+1,'Exact '+content+' selection did not save');
-    const name=await browser.execute(()=>document.querySelector('#download-jobs li:last-child select option').textContent);
+    const [name] = await finish('saved');
     const probe=spawnSync(ffprobe,['-v','error','-show_entries','stream=codec_name','-of','json',path.join(destination,name)],{encoding:'utf8',timeout:15000,windowsHide:true});
     assert.equal(probe.status,0,probe.stderr);
     assert.deepEqual(JSON.parse(probe.stdout).streams.map(stream=>stream.codec_name).sort(),expected);
   }
   async function finish(status) {
-    const before = (await browser.$$('#download-jobs li')).length;
-    const row = () => browser.$('#download-jobs li:last-child');
+    // This scenario queues one job at a time, following the tail page.
+    // The visible count stays at 20 when the next job starts a new page.
+    const before = await browser.execute(() =>
+      Array.from(document.querySelectorAll('#download-jobs > li'), row => row.dataset.jobId));
     await browser.$('#download-start').click();
-    await wait(async () => (await browser.$$('#download-jobs li')).length === before + 1 &&
-      ['saved', 'failed', 'saveFailed', 'cancelled'].includes(await row().getAttribute('data-status')),
+    let id;
+    await wait(async () => {
+      id = await browser.execute(previous => {
+        const added = [...document.querySelectorAll('#download-jobs > li')].find(row => !previous.includes(row.dataset.jobId));
+        if (added) return added.dataset.jobId;
+        const next = document.getElementById('download-queue-next');
+        if (!next.disabled) next.click();
+        return null;
+      }, before);
+      return Boolean(id);
+    }, 'New download did not appear on the queue page');
+    const selector = '#download-jobs li[data-job-id="' + id + '"]';
+    const row = () => browser.$(selector);
+    await wait(async () => ['saved', 'saveFailed', 'cancelled'].includes(await row().getAttribute('data-status')),
       'New download did not reach a terminal state');
     assert.equal(await row().getAttribute('data-status'), status, await row().getText());
-    return browser.execute(() => Array.from(document.querySelectorAll('#download-jobs li:last-child select option'), o => o.textContent));
+    return browser.execute(selector => Array.from(document.querySelectorAll(selector + ' select option'), o => o.textContent), selector);
   }
   const advanced = require('./chapter-caption-fixture.cjs');
   const fixture = await advanced.start(ffmpeg);
@@ -328,8 +486,7 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
     const prior = fs.readdirSync(destination).sort();
     await selectChapters(fixture.changing);
     fixture.change();
-    await finish('failed');
-    assert.match(await browser.$('#download-jobs li:last-child').getText(),/chapter.*preview/i);
+    assert.match(await expectDownloadFailure(browser), /chapter.*preview/i);
     assert.deepEqual(fs.readdirSync(destination).sort(),prior);
     await preview(fixture.captions);
     await choose('dl-content','extras');
@@ -343,8 +500,19 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
     await choose('dl-content','extras');
     await browser.$('#dl-subs').click();
     await browser.$('#dl-langs').setValue('zz');
-    await finish('failed');
+    await expectDownloadFailure(browser);
     assert.deepEqual(fs.readdirSync(destination).sort(),beforeMissing);
+    await browser.$('#dl-metadata').click();
+    const partial = await finish('saved');
+    assert.equal(partial.length, 1);
+    assert.ok(partial[0].endsWith('.info.json'));
+    assert.ok(JSON.parse(fs.readFileSync(path.join(destination, partial[0]), 'utf8')).id);
+    await wait(() => browser.execute(() => {
+      const summary = document.querySelector('#desktop-history-list > li:first-child summary');
+      return summary?.textContent.startsWith('Saved with missing extras') &&
+        summary.nextElementSibling.textContent.includes('captions (zz)') &&
+        document.querySelector('#download-jobs > li:last-child').textContent.includes('captions (zz)');
+    }), 'Partial extras should retain JSON and explain the missing caption in the queue and History');
   } finally { await fixture.close(); }
   const profiles = require('./profile-fixture.cjs');
   const competition = await profiles.start(ffmpeg);
@@ -415,4 +583,4 @@ async function downloadScenario(browser, provider, destination, ffprobe, evidenc
   } finally { await competition.close(); }
 }
 
-module.exports = { downloadScenario, playlistScenario, startProvider };
+module.exports = { downloadScenario, expectDownloadFailure, playlistScenario, playlistIntakeScenario, startProvider };

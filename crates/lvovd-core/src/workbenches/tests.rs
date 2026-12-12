@@ -257,7 +257,7 @@ async fn cancelling_an_editor_acquisition_only_targets_its_own_intake() {
     // process starts. A picker and a URL share that reservation.
     let first = tokio::spawn(async move {
         owner
-            .start_intake(id, vec![IntakeFile::Local(path)], Some(operation))
+            .start_intake(id, vec![IntakeFile::Local(path)], Some(operation), false)
             .await
     });
     while !f.owner.snapshot(id).unwrap().importing {

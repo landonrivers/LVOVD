@@ -417,9 +417,11 @@ impl Assets {
     pub(crate) async fn acquire_source(
         &self,
         downloads: &crate::downloads::Downloads,
+        id: Uuid,
         acquisition: &crate::downloads::EditorAcquisition,
         ffprobe: &Path,
         cancel: &CancellationToken,
+        turn: crate::downloads::SourceTurn,
     ) -> Result<Source> {
         let _intake = tokio::select! {
             biased;
@@ -427,7 +429,6 @@ impl Assets {
             guard = self.intake.lock() => guard,
         };
         let maximum = self.reserve_intake(None)?;
-        let id = Uuid::new_v4();
         let directory = self.root.path().join(id.to_string());
         if tokio::fs::create_dir(&directory).await.is_err() {
             self.registry.lock().unwrap().pending = false;
@@ -438,7 +439,7 @@ impl Assets {
         }
         let result = async {
             let (path, name) = downloads
-                .acquire_editor(acquisition, &directory, maximum, cancel)
+                .acquire_editor(acquisition, &directory, maximum, cancel, turn)
                 .await?;
             if path.parent() != Some(directory.as_path()) {
                 return Err(AppError::new(

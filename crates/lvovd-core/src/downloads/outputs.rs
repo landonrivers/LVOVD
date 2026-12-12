@@ -6,6 +6,7 @@ use crate::{
     tools::Tools,
 };
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     path::{Path, PathBuf},
     sync::Arc,
@@ -18,6 +19,44 @@ pub(super) struct PreparedFile {
     pub name: String,
     pub seal: Seal,
     pub suffix: String,
+}
+
+// A successful provider exit can still omit requested companions. Compare the
+// final export suffixes (including normalized -orig captions) per section.
+pub(super) fn missing_extras<'a>(
+    options: &super::DownloadOptions,
+    suffixes: impl Iterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let found: BTreeSet<_> = suffixes.collect();
+    let mut missing = BTreeSet::new();
+    if options.metadata && !found.contains("info.json") {
+        missing.insert("metadata".into());
+    }
+    if options.thumbnail && !found.contains("jpg") {
+        missing.insert("thumbnail".into());
+    }
+    if let Some(sub) = &options.subtitles {
+        let codes = sub.languages.split(',').map(str::trim);
+        // Patterns, "all" and exclusions are yt-dlp selectors, not literal
+        // filenames. Only report an empty result for those expressions.
+        if codes.clone().all(|code| {
+            !code.is_empty()
+                && code != "all"
+                && !code.starts_with('-')
+                && code
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+        }) {
+            for code in codes {
+                if !found.contains(format!("{code}.srt").as_str()) {
+                    missing.insert(format!("captions ({code})"));
+                }
+            }
+        } else if !found.iter().any(|suffix| suffix.ends_with(".srt")) {
+            missing.insert("captions".into());
+        }
+    }
+    missing
 }
 fn audio_extension(suffix: &str) -> bool {
     matches!(
@@ -106,11 +145,16 @@ pub(super) async fn collect(
             if files.len() >= 512 || entry.metadata().await.map_err(|_| invalid())?.len() == 0 {
                 return Err(invalid());
             }
-            let prefix = bounded_stem(&stem, suffix);
+            // The provider's internal -orig selector must not rename the user's export.
+            let suffix = match suffix.strip_suffix("-orig.srt") {
+                Some(code) if plan.original_codes.contains(code) => format!("{code}.srt"),
+                _ => suffix.to_owned(),
+            };
+            let prefix = bounded_stem(&stem, &suffix);
             files.push(PreparedFile {
                 path,
                 name: format!("{prefix}.{suffix}"),
-                suffix: suffix.to_owned(),
+                suffix,
                 seal,
             });
         } else {

@@ -985,7 +985,8 @@
         ],
         "native": [
           "desktop/test/download.cjs",
-          "desktop/test/packaged-download-options.ps1"
+          "desktop/test/packaged-download-options.ps1",
+          "desktop/test/native.cjs"
         ]
       },
       "acceptance": [
@@ -1037,7 +1038,7 @@
           "notes": "Selected chapters 3 and 1 in reverse, then verified source order, filenames, H.264/AAC streams, durations and decoded source intervals. A changed chapter list failed without publishing another file."
         }
       ],
-      "remaining": "Confirm chapter selection remains unavailable for playlists when playlist selection is integrated in 8D.3."
+      "remaining": "The single-video workflow checks changed chapters and ordered exports. Playlist Preview hides the range panel and Rust rejects chapter selection. Confirm these together on all launch platforms."
     },
     {
       "id": "download.thumbnail-extra",
@@ -1177,7 +1178,8 @@
         "native": [
           "desktop/test/download.cjs",
           "desktop/test/provider-replay.cjs",
-          "desktop/test/packaged-download-options.ps1"
+          "desktop/test/packaged-download-options.ps1",
+          "desktop/test/native.cjs"
         ]
       },
       "acceptance": [
@@ -1229,7 +1231,7 @@
           "notes": "The native window saved the selected source's .info.json alone and alongside the JPEG. Its ID, title and duration matched the reviewed fixture. The saved-file list matched the new destination files."
         }
       ],
-      "remaining": "History reuse of the captured metadata selection remains in 8D.4."
+      "remaining": "Windows checks cover JSON delivery, History reuse for single videos and playlists, and retaining metadata when captions are unavailable. Collect current platform receipts."
     },
     {
       "id": "download.subtitles",
@@ -1251,9 +1253,10 @@
           "start_download"
         ]
       },
-      "status": "Verified",
+      "status": "Integrated",
       "implementation": {
         "rust": [
+          "crates/lvovd-core/src/downloads.rs",
           "crates/lvovd-core/src/downloads/options.rs",
           "crates/lvovd-core/src/downloads/outputs.rs"
         ],
@@ -1277,7 +1280,8 @@
         ]
       },
       "acceptance": [
-        "Test all subtitle modes, unavailable languages, automatic fallback and multiple companion outputs."
+        "Test all subtitle modes, unavailable languages, automatic fallback and multiple companion outputs.",
+        "Exercise YouTube original-track selection when the plain code returns HTTP 429. Verify creator priority, saved SRT language and cues, and no cross-language substitution or retry on rejection."
       ],
       "evidence": [
         {
@@ -1329,7 +1333,7 @@
           "notes": "Generic-source selection saved two converted SRTs and rejected an unavailable language without publishing a file. Generated provider metadata exercised language suggestions, creator and automatic selection, creator precedence and automatic fallback. Each exported file was checked for its language, cue text and timing."
         }
       ],
-      "remaining": ""
+      "remaining": "The maintainer confirmed the original English caption case locally. Verify the original-track choice, partial companions and provider rejection feedback on all launch platforms. Earlier receipts cover the prior selection policy."
     },
     {
       "id": "download.sponsorblock",
@@ -1466,15 +1470,21 @@
         "reference": [
           "test/options.test.js"
         ],
-        "rust": ["crates/lvovd-core/tests/downloads.rs"],
-        "native": ["desktop/test/download.cjs", "desktop/test/native.cjs"]
+        "rust": [
+          "crates/lvovd-core/tests/downloads.rs"
+        ],
+        "native": [
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs",
+          "desktop/test/packaged-download-options.ps1"
+        ]
       },
       "acceptance": [
         "Reject invalid or oversized selections; do not probe every entry merely to display a flat Preview.",
         "With a flat playlist Preview, offer the released 2160p, 1440p, 1080p, 720p, 480p and 360p limits and honor the chosen limit for each selected item."
       ],
       "evidence": [],
-      "remaining": "Exercise the maintainer-owned playlist and verify native selection, caps and saved files on all launch platforms."
+      "remaining": "The isolated Windows release-profile workflow saved two selected live videos at the 360p cap. Collect native selection, cap and delivery receipts on all launch platforms."
     },
     {
       "id": "download.coordination",
@@ -1497,7 +1507,7 @@
           "import_playlist"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
         "rust": [
           "crates/lvovd-core/src/downloads.rs"
@@ -1523,7 +1533,7 @@
         "Run overlapping workflow requests and verify only one application-controlled acquisition owns the coordinator."
       ],
       "evidence": [],
-      "remaining": "Preview, single-video Download, playlist Download and Edit Source Video share one remote slot. Connect playlist intake and test contention across workflows."
+      "remaining": "Preview, Download, Edit Source Video and playlist intake share the remote acquisition slot. Playlist batches retain it through their courtesy pauses. Exercise contention across all workflows on the launch platforms."
     },
     {
       "id": "download.pacing",
@@ -1544,24 +1554,36 @@
           "import_playlist"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": ["crates/lvovd-core/src/downloads/playlist.rs", "crates/lvovd-core/src/downloads.rs"],
-        "native": ["desktop/downloads.js"]
+        "rust": [
+          "crates/lvovd-core/src/downloads/playlist.rs",
+          "crates/lvovd-core/src/downloads.rs",
+          "crates/lvovd-core/src/workbenches.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "public/local-workspace.js"
+        ]
       },
       "tests": {
         "reference": [
           "test/request-safety.test.js",
           "test/playlist-intake.test.js"
         ],
-        "rust": ["crates/lvovd-core/tests/downloads.rs"],
-        "native": ["desktop/test/download.cjs", "desktop/test/native.cjs"]
+        "rust": [
+          "crates/lvovd-core/tests/downloads.rs"
+        ],
+        "native": [
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs"
+        ]
       },
       "acceptance": [
         "Measure injected-clock pacing and cancel a wait without starting the next acquisition."
       ],
       "evidence": [],
-      "remaining": "Download batches wait a randomized 500–1,000 ms between items and can cancel during the wait. Connect playlist intake and verify pacing and cancellation on all launch platforms."
+      "remaining": "Download and Local Media intake use the same cancellable 500–1,000 ms pause. Verify pause bounds with an injected clock and collect native receipts on all launch platforms."
     },
     {
       "id": "download.rejection",
@@ -1582,24 +1604,36 @@
           "import_playlist"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": ["crates/lvovd-core/src/downloads/provider.rs", "crates/lvovd-core/src/downloads.rs"],
-        "native": ["desktop/downloads.js"]
+        "rust": [
+          "crates/lvovd-core/src/downloads/provider.rs",
+          "crates/lvovd-core/src/downloads.rs",
+          "crates/lvovd-core/src/workbenches.rs"
+        ],
+        "native": [
+          "desktop/downloads.js",
+          "public/local-workspace.js"
+        ]
       },
       "tests": {
         "reference": [
           "test/request-safety.test.js",
           "test/playlist-intake.test.js"
         ],
-        "rust": ["crates/lvovd-core/tests/downloads.rs"],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/tests/downloads.rs"
+        ],
+        "native": [
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs"
+        ]
       },
       "acceptance": [
         "Prior successes survive; later items remain unstarted; reported cause is no stronger than the evidence."
       ],
       "evidence": [],
-      "remaining": "Download preserves earlier saves and stops remaining items after a provider rejection. Connect playlist intake and exercise rejection and cancellation in each native interface."
+      "remaining": "The generated Rust fixture verifies both download and intake stop on rejection. Verify failure and retention on the supported native platforms."
     },
     {
       "id": "download.failures",
@@ -1647,7 +1681,7 @@
         "Cover authentication, unavailable/protected/unsupported sources, missing formats/tools, disk/permission errors and unknown fallback."
       ],
       "evidence": [],
-      "remaining": "Provider exits yield bounded, redacted diagnostics. Carry all released categories and recovery actions through advanced Download, History and editor handoffs."
+      "remaining": "Failed downloads leave the visible queue and keep their explanation in History. Explicit rate-limit diagnostics distinguish caption requests when the provider identifies them. Carry all released categories and recovery actions through advanced Download, History and editor handoffs."
     },
     {
       "id": "download.queue-admission",
@@ -1668,7 +1702,7 @@
           "subscribe_downloads"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
         "rust": [
           "crates/lvovd-core/src/downloads.rs",
@@ -1685,7 +1719,8 @@
           "test/queue-ui.test.js"
         ],
         "rust": [
-          "crates/lvovd-core/tests/downloads.rs"
+          "crates/lvovd-core/tests/downloads.rs",
+          "crates/lvovd-core/src/downloads/tests.rs"
         ],
         "native": [
           "desktop/test/download.cjs"
@@ -1695,7 +1730,7 @@
         "Later form changes do not change admitted work; Preview remains coordinated with the queue."
       ],
       "evidence": [],
-      "remaining": "Single-URL jobs capture the reviewed filename, profile and displayed destination. This preview limits complete snapshots to 256 rows. Restore released admission through paged delivery and finish reviewed options in 8D.3."
+      "remaining": "Windows native acceptance followed job identities past the 20-row page boundary. Check large playlist batches, saved-file actions and retry after changing pages on all platforms."
     },
     {
       "id": "download.queue-cancel",
@@ -1741,7 +1776,7 @@
         "Accepted cancellation cannot later become Ready or ordinary Failed; unrelated jobs survive."
       ],
       "evidence": [],
-      "remaining": "Queued and active single-URL jobs support cancellation. Verify playlist items, courtesy waits and all postprocessing phases."
+      "remaining": "Queued and active downloads support cancellation. Cancelling a playlist stops its remaining items, including during the courtesy wait. Confirm cancellation in every postprocessing phase in the native app."
     },
     {
       "id": "download.progress",
@@ -1861,7 +1896,8 @@
       "implementation": {
         "rust": [
           "crates/lvovd-core/src/downloads.rs",
-          "crates/lvovd-core/src/export.rs"
+          "crates/lvovd-core/src/export.rs",
+          "crates/lvovd-core/src/downloads/outputs.rs"
         ],
         "native": [
           "desktop/downloads.js",
@@ -1874,17 +1910,20 @@
           "test/job-lifecycle.test.js"
         ],
         "rust": [
-          "crates/lvovd-core/tests/downloads.rs"
+          "crates/lvovd-core/tests/downloads.rs",
+          "crates/lvovd-core/src/downloads/tests.rs",
+          "crates/lvovd-core/src/downloads/fixture_tests.rs"
         ],
         "native": [
-          "desktop/test/download.cjs"
+          "desktop/test/download.cjs",
+          "desktop/test/packaged-download-options.ps1"
         ]
       },
       "acceptance": [
         "Multiple chapters/extras remain individually accessible; native delivery is confirmed only after saving."
       ],
       "evidence": [],
-      "remaining": "One validated video is saved automatically. Chapter and companion batches, partial saving and bulk actions remain."
+      "remaining": "Downloads save each validated output automatically. The queue and History flag missing extras. A partial save can resume at the first unsaved file. Add Save Copy and bulk delivery including companions, and collect platform receipts."
     },
     {
       "id": "download.cleanup",
@@ -2053,13 +2092,23 @@
         "stage": "8D",
         "operations": [
           "import_playlist",
-          "cancel_import"
+          "cancel_import",
+          "remove_source"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/src/downloads/editor.rs",
+          "crates/lvovd-core/src/workbenches.rs",
+          "crates/lvovd-core/src/assets.rs"
+        ],
+        "native": [
+          "src-tauri/src/download_commands.rs",
+          "desktop/downloads.js",
+          "desktop/workspace-transport.js",
+          "public/local-workspace.js"
+        ]
       },
       "tests": {
         "reference": [
@@ -2067,14 +2116,20 @@
           "test/playlist-intake-api.test.js",
           "test/browser/playlist-intake.spec.js"
         ],
-        "rust": [],
-        "native": []
+        "rust": [
+          "crates/lvovd-core/tests/downloads.rs",
+          "crates/lvovd-core/src/workbenches/tests.rs"
+        ],
+        "native": [
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs"
+        ]
       },
       "acceptance": [
         "Cancel/remove/failure stops later intake, preserves successful unrelated files, and retains pending-cleanup reservations."
       ],
       "evidence": [],
-      "remaining": "Rust operation and full native workflow are not implemented."
+      "remaining": "Waiting and acquiring items appear in Files. Removing either stops the batch and preserves sources already added. Collect packaged and cross-platform receipts for capacity, cancellation, removal, rejection, discard cleanup and preservation of prior drafts. Run the maintainer-owned live playlist separately."
     },
     {
       "id": "media.intake",
@@ -5440,7 +5495,7 @@
           "list_history"
         ]
       },
-      "status": "Missing",
+      "status": "Integrated",
       "implementation": {
         "rust": [
           "crates/lvovd-core/src/downloads/history.rs",
@@ -5458,15 +5513,19 @@
         ],
         "rust": [
           "crates/lvovd-core/src/downloads/history.rs",
-          "crates/lvovd-core/src/downloads/tests.rs"
+          "crates/lvovd-core/src/downloads/tests.rs",
+          "crates/lvovd-core/tests/downloads.rs"
         ],
-        "native": []
+        "native": [
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs"
+        ]
       },
       "acceptance": [
         "Exclude runtime paths/URLs, thumbnails and process state; editor/import activity must not become Download History."
       ],
       "evidence": [],
-      "remaining": "Completed downloads now also persist the submitted source URL and reviewed options for reuse. Failed/cancelled records, full details and legacy import remain."
+      "remaining": "Native Windows relaunch restored the saved playlist and all four file actions. Confirm interrupted, failed and save-failed outcomes after native relaunch across platforms and finish legacy import."
     },
     {
       "id": "history.presentation",
@@ -5506,13 +5565,17 @@
           "crates/lvovd-core/src/downloads/history.rs",
           "crates/lvovd-core/src/downloads/tests.rs"
         ],
-        "native": []
+        "native": [
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs",
+          "desktop/test/packaged-download-options.ps1"
+        ]
       },
       "acceptance": [
         "Terminal notifications match exact job identity; formatting remains useful without expanding the outer page."
       ],
       "evidence": [],
-      "remaining": "The latest completed downloads show below Local Media with expandable filenames and Show More. Verify in native webviews after relaunch and extend the presentation when the remaining terminal record types are implemented."
+      "remaining": "The Windows playlist check confirmed the grouped History row and individual file controls after relaunch. Confirm explanations for unavailable extras, failed and cancelled items after restart on every launch platform."
     },
     {
       "id": "history.deletion",
@@ -5598,14 +5661,15 @@
           "crates/lvovd-core/src/downloads/history.rs"
         ],
         "native": [
-          "desktop/test/download.cjs"
+          "desktop/test/download.cjs",
+          "desktop/test/native.cjs"
         ]
       },
       "acceptance": [
         "Intersect playlist URLs exactly; reselect manual format IDs and chapters; retain compatible ranges/extras with warnings."
       ],
       "evidence": [],
-      "remaining": "Single-source records with a captured request can refresh Preview and restore compatible choices. Older desktop rows lack a request. Playlist restoration and packaged platform acceptance remain."
+      "remaining": "After a Windows restart, Use Again restored reviewed playlist choices without downloading. Changed selections skip unavailable items. Collect packaged and cross-platform evidence for single, failed and mixed outcomes."
     },
     {
       "id": "history.faults",
@@ -5963,17 +6027,20 @@
       "tests": {
         "reference": [],
         "rust": [
-          "crates/lvovd-core/tests/downloads.rs"
+          "crates/lvovd-core/tests/downloads.rs",
+          "crates/lvovd-core/src/downloads/tests.rs",
+          "crates/lvovd-core/src/downloads/fixture_tests.rs"
         ],
         "native": [
-          "desktop/test/download.cjs"
+          "desktop/test/download.cjs",
+          "desktop/test/packaged-download-options.ps1"
         ]
       },
       "acceptance": [
         "Test originals/no-ops, collisions, disk exhaustion, disconnected drives and interrupted writes; retry without reacquisition/re-encoding."
       ],
       "evidence": [],
-      "remaining": "Single-URL downloads use no-overwrite publication and save retry. Complete automatic multi-output and Local Media saving."
+      "remaining": "Download publishes multiple outputs without overwriting files and retries only unsaved outputs. Local Media uses Save and Save All with the folder selected at click time. Automatic saving at processing completion and full platform acceptance remain open."
     },
     {
       "id": "desktop.export-actions",
@@ -6215,7 +6282,7 @@
           "notes": "At 1280×720 and 960×640 the native test hit the Download and editor controls, checked the initial Download action and opened each eligible disclosure without shifting its heading or the opposite column. The editor had one scroll surface and a video player of the required height above the timeline. Keyboard arrows selected content and format cards. Edit Source returned focus to the visible editor."
         }
       ],
-      "remaining": "Completed Download History is below Local Media. History reuse, playlist intake, and whole-application keyboard and display-scaling acceptance remain. The header offers Download & Edit and Settings. Download, its queue and Local Media share a scroll surface. A single-video Preview can open its source in Local Media."
+      "remaining": "Download, the queue, Local Media and History share one scroll surface. Playlist intake and History reuse are integrated. Verify keyboard, scaling and focus across the complete workflow on all platforms."
     },
     {
       "id": "desktop.settings",

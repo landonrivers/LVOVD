@@ -19,14 +19,48 @@ pub struct HistoryRecord {
     pub(super) title: String,
     pub(super) saved_at: u64,
     pub(super) filenames: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) outcomes: Vec<HistoryOutcome>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) reuse: Option<HistoryRequest>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct HistoryOutcome {
+    pub(super) job_id: Uuid,
+    pub(super) title: String,
+    pub(super) status: HistoryStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) explanation: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) enum HistoryStatus {
+    Saved,
+    SaveFailed,
+    Failed,
+    Cancelled,
+}
+
+pub(super) type Entry = (HistoryRecord, Vec<ExportReceipt>);
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct HistoryRequest {
     pub(super) url: String,
     pub(super) options: super::DownloadOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) playlist_items: Option<Vec<String>>,
+}
+
+impl HistoryRecord {
+    fn is_playlist(&self) -> bool {
+        self.reuse
+            .as_ref()
+            .is_some_and(|request| request.playlist_items.is_some())
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -71,7 +105,7 @@ pub struct HistoryPage {
 #[derive(Default)]
 pub(super) struct CompletedHistory {
     path: Option<PathBuf>,
-    pending: Mutex<Vec<(HistoryRecord, Vec<ExportReceipt>)>>,
+    pending: Mutex<Vec<Entry>>,
 }
 
 impl CompletedHistory {
@@ -82,12 +116,27 @@ impl CompletedHistory {
         }
     }
 
-    pub(super) fn record(&self, record: HistoryRecord, exports: Vec<ExportReceipt>) {
+    #[cfg(test)]
+    fn record(&self, record: HistoryRecord, exports: Vec<ExportReceipt>) {
+        self.record_many(vec![(record, exports)]);
+    }
+
+    pub(super) fn record_many(&self, entries: Vec<Entry>) {
         let mut pending = self.pending.lock().unwrap();
-        pending.insert(0, (record, exports));
-        pending.truncate(MAX_RECORDS);
-        // Saving a video has already succeeded. A failed history write keeps
-        // the record pending for the next save or an explicit history retry.
+        for (mut record, mut exports) in entries {
+            if let Some(index) = pending
+                .iter()
+                .position(|(earlier, _)| earlier.id == record.id)
+            {
+                let (earlier, earlier_exports) = pending.remove(index);
+                if record.is_playlist() {
+                    merge_playlist(earlier, earlier_exports, &mut record, &mut exports);
+                }
+            }
+            pending.insert(0, (record, exports));
+            pending.truncate(MAX_RECORDS);
+        }
+        // A failed history write leaves the records pending for retry.
         let _ = self.read_and_flush(&mut pending);
     }
 
@@ -177,10 +226,7 @@ impl CompletedHistory {
         }
     }
 
-    fn read_and_flush(
-        &self,
-        pending: &mut Vec<(HistoryRecord, Vec<ExportReceipt>)>,
-    ) -> Result<Document> {
+    fn read_and_flush(&self, pending: &mut Vec<Entry>) -> Result<Document> {
         let mut doc = self.read()?;
         if !pending.is_empty() {
             doc.merge(pending);
@@ -214,19 +260,64 @@ impl CompletedHistory {
 }
 
 impl Document {
-    fn merge(&mut self, pending: &[(HistoryRecord, Vec<ExportReceipt>)]) {
+    fn merge(&mut self, pending: &[Entry]) {
         self.version = 2;
-        self.records
-            .retain(|record| !pending.iter().any(|(new, _)| new.id == record.id));
-        self.records
-            .splice(0..0, pending.iter().map(|(record, _)| record.clone()));
-        self.records.truncate(MAX_RECORDS);
-        for (record, exports) in pending {
-            self.exports.insert(record.id, exports.clone());
+        for (record, exports) in pending.iter().rev() {
+            let mut record = record.clone();
+            let mut exports = exports.clone();
+            if let Some(index) = self
+                .records
+                .iter()
+                .position(|earlier| earlier.id == record.id)
+            {
+                let earlier = self.records.remove(index);
+                if record.is_playlist() {
+                    let earlier_exports = self.exports.remove(&record.id).unwrap_or_default();
+                    merge_playlist(earlier, earlier_exports, &mut record, &mut exports);
+                }
+            }
+            self.exports.insert(record.id, exports);
+            self.records.insert(0, record);
         }
+        self.records.truncate(MAX_RECORDS);
         self.exports
             .retain(|id, _| self.records.iter().any(|record| record.id == *id));
     }
+}
+
+fn merge_playlist(
+    mut earlier: HistoryRecord,
+    mut earlier_exports: Vec<ExportReceipt>,
+    record: &mut HistoryRecord,
+    exports: &mut Vec<ExportReceipt>,
+) {
+    let new_files = std::mem::take(&mut record.filenames)
+        .into_iter()
+        .zip(std::mem::take(exports))
+        .filter(|(_, receipt)| {
+            !earlier_exports
+                .iter()
+                .any(|prior| prior.path == receipt.path && prior.seal == receipt.seal)
+        })
+        .collect::<Vec<_>>();
+    for (name, receipt) in new_files {
+        earlier.filenames.push(name);
+        earlier_exports.push(receipt);
+    }
+    for outcome in std::mem::take(&mut record.outcomes) {
+        if let Some(previous) = earlier
+            .outcomes
+            .iter_mut()
+            .find(|previous| previous.job_id == outcome.job_id)
+        {
+            *previous = outcome;
+        } else {
+            earlier.outcomes.push(outcome);
+        }
+    }
+    record.filenames = earlier.filenames;
+    record.outcomes = earlier.outcomes;
+    *exports = earlier_exports;
 }
 
 impl ExportReceipt {
@@ -269,6 +360,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn playlist_history_groups_pending_and_persisted_exports_across_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("history.json");
+        std::fs::write(&path, b"temporarily unreadable").unwrap();
+        let history = CompletedHistory::new(path.clone());
+        let batch_id = Uuid::new_v4();
+        let request = HistoryRequest {
+            url: "https://example.invalid/playlist".into(),
+            options: super::super::DownloadOptions {
+                max_height: Some(360),
+                metadata: true,
+                ..Default::default()
+            },
+            playlist_items: Some(vec!["first".into(), "second".into(), "third".into()]),
+        };
+        let record_file = |name: &str| {
+            let media = root.path().join(name);
+            std::fs::write(&media, b"keep these media bytes").unwrap();
+            history.record(
+                HistoryRecord {
+                    id: batch_id,
+                    title: "Playlist fixture".into(),
+                    saved_at: 1,
+                    filenames: vec![name.into()],
+                    outcomes: vec![],
+                    reuse: Some(request.clone()),
+                },
+                vec![ExportReceipt {
+                    seal: Seal::capture(&media).unwrap(),
+                    path: media,
+                }],
+            );
+        };
+        record_file("First.mp4");
+        record_file("Second.mp4");
+        assert!(history.page(20).is_err());
+        std::fs::rename(&path, root.path().join("unreadable.json")).unwrap();
+        assert_eq!(history.page(20).unwrap().records.len(), 1);
+        record_file("Third.mp4");
+        let restarted = CompletedHistory::new(path);
+        let page = restarted.page(20).unwrap();
+        let row = &page.records[0];
+        assert_eq!(page.records.len(), 1);
+        assert_eq!(
+            row.record.filenames,
+            ["First.mp4", "Second.mp4", "Third.mp4"]
+        );
+        assert_eq!(row.accessible_files, [0, 1, 2]);
+        let saved = row.record.reuse.as_ref().unwrap();
+        assert_eq!(saved.url, request.url);
+        assert_eq!(saved.options.max_height, Some(360));
+        assert!(saved.options.metadata);
+        assert_eq!(saved.playlist_items, request.playlist_items);
+        let second = restarted.exported_file(batch_id, 1).unwrap();
+        assert_eq!(second, root.path().join("Second.mp4"));
+        restarted.remove(Some(batch_id)).unwrap();
+        assert!(restarted.page(20).unwrap().records.is_empty());
+        assert!(second.exists());
+    }
+
+    #[test]
     fn deleting_and_clearing_history_leaves_published_files_intact() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("history.json");
@@ -284,6 +436,7 @@ mod tests {
                     title: "Fixture".into(),
                     saved_at: 1,
                     filenames: vec!["Fixture.mp4".into()],
+                    outcomes: vec![],
                     reuse: None,
                 },
                 vec![ExportReceipt {
@@ -336,8 +489,10 @@ mod tests {
                 title: "Fixture".into(),
                 saved_at: 1,
                 filenames: vec!["fixture.mp4".into()],
+                outcomes: vec![],
                 reuse: Some(HistoryRequest {
                     url: "https://example.invalid/fixture".into(),
+                    playlist_items: None,
                     options: super::super::DownloadOptions {
                         metadata: true,
                         ..Default::default()

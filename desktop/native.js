@@ -6,6 +6,7 @@
   allowed.add('open_result_folder');
   allowed.add('show_saved_result');
   allowed.add('edit_download_source');
+  allowed.add('import_playlist');
   allowed.add('edit_saved_video');
   allowed.add('list_history');
   allowed.add('delete_history');

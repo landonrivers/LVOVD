@@ -24,6 +24,7 @@ fn main() {
             "choose_download_destination",
             "preview_download",
             "edit_download_source",
+            "import_playlist",
             "edit_saved_video",
             "list_history",
             "delete_history",

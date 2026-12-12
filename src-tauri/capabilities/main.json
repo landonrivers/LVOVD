@@ -11,6 +11,7 @@
     "allow-choose-download-destination",
     "allow-preview-download",
     "allow-edit-download-source",
+    "allow-import-playlist",
     "allow-edit-saved-video",
     "allow-list-history",
     "allow-delete-history",

@@ -91,11 +91,11 @@ globalThis.LVOVDDownloadOptions = function (notify) {
     document.getElementById('download-filename').textContent=names.join(' · ');
   }
   function reset(p) {
-    preview=p; const c=p.choices;
+    preview=p; const c=p?.choices;
     form.hidden=!c?.available;
-    if (form.hidden) return;
     form.reset();
     for(const details of form.querySelectorAll('details')) details.open=false;
+    if (form.hidden) return;
     for(const card of cards('content')) card.disabled=card.value!=='extras' && !c[card.value];
     cards('content').value=['av','video','audio'].find(key=>c[key]) || 'extras';
 
@@ -146,7 +146,7 @@ globalThis.LVOVDDownloadOptions = function (notify) {
     const range = saved.range;
     if (range?.type === 'chapters') warnings.push('chapters (choose again)');
     if (range?.type === 'custom') {
-      if (contentAvailable && saved.content !== 'extras' && range.start >= 0 && range.end > range.start &&
+      if (!preview.playlist && contentAvailable && saved.content !== 'extras' && range.start >= 0 && range.end > range.start &&
           (preview.duration == null || range.end <= preview.duration)) {
         el('range').value = 'custom';
         el('start').value = String(range.start);
@@ -160,7 +160,7 @@ globalThis.LVOVDDownloadOptions = function (notify) {
       const { mode, languages } = saved.subtitles;
       const available = new Set([...(mode === 'auto' ? [] : c.manualLanguages), ...(mode === 'manual' ? [] : c.autoLanguages)]);
       const wanted = languages.split(',').map(code => code.trim());
-      const matched = wanted.filter(code => available.has(code));
+      const matched = preview.playlist ? wanted.filter(Boolean) : wanted.filter(code => available.has(code));
       if (matched.length) {
         el('subs').checked = true;
         el('submode').value = mode;

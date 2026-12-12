@@ -8,11 +8,15 @@ This staging milestone starts at the [8C merge](https://github.com/landonrivers/
 2. In **Download**, paste the media URL and select **Preview**. Check the source, suggested filename, profile and folder. On first launch LVOVD uses the system Downloads folder if it exists. **Choose folder** selects a destination when the default is unavailable or you want to change it.
 3. Select **Download Video**. The queue shows acquisition, processing and saving. A completed save offers **Open File** and **Show in Folder**. If saving fails, choose an available folder and use **Retry Save** while the prepared file is retained. Existing filenames get a numbered suffix.
 4. Use **Edit Saved Video** on a saved video row to open that output in Local Media. For a download with multiple outputs, select the video or chapter you want first. Local Media uses an owned copy of the saved file and restores its draft when reopened.
-5. **Download History** below Local Media keeps the latest 200 completed downloads across restarts. Expand a row to see each output and use **Open File** or **Show in Folder**. The app checks that the original saved file is still at its recorded location. Older rows show **Location not recorded** because earlier builds stored filenames only. Failed and cancelled records and legacy history import are tracked separately.
+5. **Download History** below Local Media keeps the latest 200 entries across restarts, including saved, failed, and cancelled downloads. Expand a row for the explanation or saved files. **Open File** and **Show in Folder** check that the original file is still at its recorded location. Older rows may show **Location not recorded**.
 
 Use **Delete** to remove one History entry or **Clear All** to remove all entries after confirming. Both actions remove their History shortcuts and leave the saved files on disk.
 
 **Use Again** opens a fresh Preview using the source URL recorded with the download. Review the restored choices and click Download when ready. Manual streams and chapters require a new selection. Earlier desktop records lack the source and options needed for reuse.
+
+A save failure appears in History with its explanation and any files already saved. Use **Retry Save** in the queue to finish saving the prepared files. A successful retry updates the History entry. For a playlist, the entry counts each outcome and preserves the full original selection for **Use Again**.
+
+**Saved with missing extras** means some requested companions were unavailable after acquisition. Open the saved files as usual. The queue and History identify missing thumbnails, metadata and explicit caption languages. For language patterns or exclusions, LVOVD reports when no captions arrived. Use **Use Again** to check available extras in a fresh Preview. If an Extras Only request yields nothing, the failure appears in History.
 
 Each saved Local Media result offers **Open File** and **Show in Folder** while the workbench is open. Save All updates the individual rows for successful files, including numbered copies. A moved or replaced file produces an error.
 
@@ -22,11 +26,31 @@ To edit a video, select **Video + Audio** or **Video Only**, choose a profile an
 
 Paste a playlist URL and select **Preview**. Choose items individually or use **All** and **None**. Preview shows up to 100 items without requesting full metadata for each one. Automatic formats, resolution caps, audio conversion and extras apply to the selection. Formats and extras can vary by item. Exact streams, custom ranges and chapters remain single-video choices.
 
-**Download Selected** captures the folder and choices for the whole selection. Items enter the queue in Preview order and save individually. The worker waits a randomized 0.5–1 second between items. **Cancel Playlist** stops the active transfer and pending items in that batch. A provider rejection stops the remaining items and preserves earlier saves. History records each saved item with its own source URL.
+**Download Selected** captures the folder and choices for the whole selection. Items enter the queue in Preview order and save individually. The worker holds source access across the batch, including the randomized 0.5–1-second pauses. **Cancel Playlist** stops the active transfer and pending items in that batch. A provider rejection stops the remaining items and preserves earlier saves. On confirmed quit, active and waiting downloads cancelled by shutdown remain in History with their reviewed choices.
 
-Add Selected to Local Media, group-level History reuse and full queue parity are still tracked in 8D.3. The [parity register](v3-feature-parity.md) tracks platform and live-provider acceptance.
+To edit the selected videos, choose **Video + Audio** or **Video Only** and click **Add Selected to Local Media**. The workbench reserves room for the full selection before requesting any files. Waiting and acquiring videos appear in **Files**. The workbench imports one inspected source at a time using the selected profile and resolution, with the same paced source access as Download. **Cancel playlist import**, **Remove File** on a waiting or acquiring item, or a failed item stops the remaining acquisitions. Files already added stay available. The import uses the workbench's storage allowance and creates no exports, processing jobs or History entries.
 
-The focused Windows WebView2 test selected two generated playlist items and verified both saved files with FFprobe at the chosen 360p cap. The Rust test exercised an empty queue after invalid selection, Preview order, deduplication, the courtesy pause, an HTTP 403 with no retry, and cancellation before the next request. Live playlist and other platform checks are pending.
+Download History groups saved playlist outputs under the playlist title, including companion files. A partially saved batch lists the outputs that finished saving. **Use Again** opens a fresh Preview of the playlist and restores the batch choices and still-available items from the original selection. It flags missing items and leaves new items unchecked. Older History rows keep the source and settings they originally recorded.
+
+The [parity register](v3-feature-parity.md) tracks queue, platform and live-provider acceptance.
+
+The focused Windows WebView2 test selected two generated playlist items and verified both saved files with FFprobe at the chosen 360p cap. The Rust test exercised an empty queue after invalid selection, Preview order, deduplication, the courtesy pause, an HTTP 403 with no retry, and cancellation before the next request. The separate live Download check is recorded below. Live playlist intake and other platform checks remain pending.
+
+The local Windows playlist intake test cancelled the first transfer before publication, confirmed the second transfer never started, then imported both 360p sources into Local Media. It verified the first source was selected and that exports, the Download queue, and History stayed unchanged. A generated Rust fixture rejected the second of three intake items and verified that the first import and the preexisting workbench source survived. Packaged and cross-platform intake acceptance remain pending.
+
+The local Windows History test grouped two saved videos and their JSON companions. After a fixture item was replaced, Use Again restored the selected profile, 360p cap and metadata choice, selected the remaining matching item, and flagged the missing item. The test confirmed no new Download job or media transfer. A Rust history test confirmed group receipts and settings survive restarting the store, including recovery after a write was blocked.
+
+The focused Windows WebView2 follow-up removed a waiting file while the first playlist transfer was held. The remaining acquisition stopped and the pending rows cleared. A subsequent import published both files. Generated-media Rust tests verified that a competing Preview reached the provider only after the next item in both playlist workflows, that removing a waiting item preserved files already imported, and that reopening History after shutdown showed both the active and queued downloads as cancelled.
+
+### Local stabilization checks
+
+The Windows WebView2 playlist check closed the application and started a new process with the same isolated data folder. The grouped History entry restored two videos and two metadata files with individual Open File and Show in Folder actions. Use Again restored the matching playlist selection, Maximum Quality, the 360p cap and metadata. The queue stayed empty and the provider saw no media transfers. Native relaunch with interrupted jobs and the other launch platforms still need acceptance.
+
+The focused Windows Download check followed job identities across the 20-row page boundary. It verified the saved streams, chapter order, caption files, a missing language with no exports, and a metadata-only partial result when captions were also requested. The queue and History both reported the omitted language. A disconnected destination allowed a save retry without another acquisition. The Rust companion test preserved a partial-save warning across retry and a History store restart.
+
+On 2026-12-11, a local Windows x64 release-profile build used an isolated application identity and the four tools verified against the existing review ZIP. The Windows accessibility test saved two generated chapters, two creator captions and one metadata file with a missing-caption warning. An unavailable caption alone produced a failed History entry without publishing a file. The separate opt-in Playlist scenario selected two short maintainer-owned videos with a 360p cap. Both saved MP4s contained 640 × 360 H.264 video and AAC audio and decoded completely. This covers the local executable and bundled tools. The final staging ZIP still requires its own smoke test.
+
+For focused development, build with the test driver, then use `npm run test:desktop:native -- --download-only` or `npm run test:desktop:native -- --playlist-only`. Rebuild the ordinary application without the driver before handing it off.
 
 ## How the implementation fits together
 
@@ -36,7 +60,11 @@ The worker shares the remote acquisition slot with Preview. Subscribers receive 
 
 Some direct video URLs expose a visual format or media container but omit codec metadata. The desktop can attempt the reviewed single-video download in that case. FFprobe must confirm the resulting file has both audio and video before LVOVD publishes it. A restriction, missing stream or unavailable source produces an error.
 
-This review build returns a complete queue snapshot and admits up to 256 rows. Saved, failed and cancelled rows expire after one hour. A failed save retains its file for retry or confirmed shutdown. Admission reports a full queue without evicting existing work. 8D.3 must deliver paged snapshots before claiming released queue parity.
+The Download queue displays up to 20 jobs per page in admission order. **Previous** and **Next** move through the queue while downloads continue. A failed download leaves the queue and a notice links to its explanation in Download History. Each page keeps the saved-file actions for its rows and **Retry Save** for failed saves. Saved and cancelled rows expire after one hour. Saved files remain available through Download History. A failed save keeps its prepared file for retry or confirmed shutdown.
+
+Local checks admitted 261 queued jobs in Rust and verified that cancelling one on the last page left the first page intact. The interface test checked that a delayed earlier-page update leaves the current page in place and that saved-file actions and Retry Save use the selected job on the second page.
+
+A Windows generated-media check forced a download failure, verified that it was excluded from the queue and its count, and found the failure in History after reopening the store. A separate save failure remained in the queue and succeeded on retry. The local Chromium test covered the failure notice and History link.
 
 ## Acceptance evidence
 
@@ -54,6 +82,14 @@ Each chapter uses a private directory. Only requested file types can be publishe
 The Rust tests compare provider flags against the released JavaScript policy and probe actual conversions from compressed audio. An offline provider fixture exercises separate streams, a custom range, ordered chapters, original audio, both caption sources, JPG and JSON. A loopback SponsorBlock fixture counts requests and FFprobe checks the marked chapters and shortened output. The native fixtures exercise metadata-only acquisition, a video with a JSON companion, and a generated DASH URL. The DASH workflow selects exact streams, downloads source audio and each audio conversion, and checks the saved codecs with FFprobe. The [feature register](v3-feature-parity.md) lists outstanding evidence for each capability.
 
 Edit Source Video uses the same reviewed source choices and acquisition slot as Download. Rust reserves space in the active workbench, acquires the selected streams into owned storage, and inspects the result before adding it to Files. Download ranges, chapters, extras and SponsorBlock settings stay on the Download form. Editing needs no output folder. Cancelling the acquisition releases its temporary files and preserves earlier sources and their drafts.
+
+### YouTube caption selection
+
+The maintainer confirmed the previously failing single video worked after the caption fix with **Creator and automatic** and language `en`. This is one local live retest. The source identity is private.
+
+For a single YouTube video, **Creator and automatic** keeps the creator track first. When automatic captions are needed and Preview lists an exact original such as `en-orig`, the provider receives that ID for a plain `en` request. History and the published filename retain `en`. Explicit original IDs, language patterns, exclusions, playlists and other providers keep their existing selection rules.
+
+The [upstream report](https://github.com/yt-dlp/yt-dlp/issues/13831) describes HTTP 429 responses for translated captions. A local test with real yt-dlp served 429 for the plain alias and timed text for its original. Extras Only returned one English SRT with the expected cue and made no request to the limited alias. A French request with no matching original failed without switching languages. The separate diagnostic test checks caption-specific errors. Both download regression tests passed with generated sources. These checks do not establish availability on YouTube or replace packaged acceptance. If both IDs use the same limited endpoint, the provider can still refuse the request.
 
 ### Edit Source Video acceptance
 

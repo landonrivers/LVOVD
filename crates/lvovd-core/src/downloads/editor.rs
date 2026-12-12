@@ -1,5 +1,8 @@
 //! A reviewed provider source for one owned Local Media intake.
-use super::{DownloadOptions, Downloads, Plan, Profile, options::Content, provider};
+use super::{
+    DownloadOptions, DownloadPreview, Downloads, Plan, Profile, SourceTurn, options::Content,
+    provider,
+};
 use crate::{
     AppError, Result, analysis,
     assets::MAX_SOURCE_BYTES,
@@ -11,7 +14,6 @@ use serde::Deserialize;
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 use url::Url;
@@ -30,7 +32,26 @@ pub struct EditorSourceOptions {
 pub struct EditorAcquisition {
     pub(super) url: Url,
     pub(super) plan: Plan,
-    title: String,
+    pub(crate) title: String,
+}
+
+impl EditorSourceOptions {
+    fn plan(self, preview: &DownloadPreview) -> Result<Plan> {
+        if !matches!(self.content, Content::Av | Content::Video) {
+            return Err(AppError::new(
+                "EDITOR_CONTENT",
+                "Choose Video + Audio or Video Only to edit the source.",
+            ));
+        }
+        DownloadOptions {
+            content: self.content,
+            profile: Some(self.profile),
+            max_height: self.max_height,
+            format_ids: self.format_ids,
+            ..Default::default()
+        }
+        .plan(preview)
+    }
 }
 
 impl EditorAcquisition {
@@ -77,45 +98,55 @@ impl Downloads {
                 "Preview an individual video to edit its source.",
             ));
         }
-        if !matches!(options.content, Content::Av | Content::Video) {
-            return Err(AppError::new(
-                "EDITOR_CONTENT",
-                "Choose Video + Audio or Video Only to edit the source.",
-            ));
-        }
-        let plan = DownloadOptions {
-            content: options.content,
-            profile: Some(options.profile),
-            max_height: options.max_height,
-            format_ids: options.format_ids,
-            ..Default::default()
-        }
-        .plan(&reviewed.preview)?;
         Ok(EditorAcquisition {
             url: reviewed.url.clone(),
-            plan,
+            plan: options.plan(&reviewed.preview)?,
             title: reviewed.preview.title.clone(),
         })
     }
 
+    pub fn review_playlist_editor(
+        &self,
+        preview_id: Uuid,
+        entry_ids: Vec<Uuid>,
+        options: EditorSourceOptions,
+    ) -> Result<Vec<EditorAcquisition>> {
+        let state = self.state.lock().unwrap();
+        let reviewed = state.reviewed(preview_id)?;
+        let playlist = reviewed
+            .preview
+            .playlist
+            .as_ref()
+            .ok_or_else(super::playlist::invalid_selection)?;
+        let plan = options.plan(&reviewed.preview)?;
+        playlist.selected(&entry_ids)?.into_iter().map(|entry| {
+            if !entry.editor_eligible {
+                return Err(AppError::new("EDITOR_CONTENT", "Only video items can be added to Local Media. Adjust the playlist selection."));
+            }
+            Ok(EditorAcquisition {
+                url: entry.source.clone().expect("selected entries have a source"),
+                plan: plan.clone(),
+                title: entry.title.clone(),
+            })
+        }).collect()
+    }
+
     /// Called by the tracked workbench import while it owns the staging directory
     /// and its byte reservation. No Download row, destination or export is created.
-    pub async fn acquire_editor(
+    pub(crate) async fn acquire_editor(
         &self,
         acquisition: &EditorAcquisition,
         directory: &Path,
         maximum_bytes: u64,
         cancel: &CancellationToken,
+        permit: SourceTurn,
     ) -> Result<(PathBuf, String)> {
         if !(1..=MAX_SOURCE_BYTES).contains(&maximum_bytes) {
             return Err(too_large());
         }
-        let permit = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(super::cancelled()),
-            _ = self.cancel.cancelled() => return Err(super::closed()),
-            result = self.source.clone().acquire_owned() => Arc::new(result.map_err(|_| super::closed())?),
-        };
+        if cancel.is_cancelled() {
+            return Err(super::cancelled());
+        }
         self.revalidate_selection(
             &acquisition.url,
             &acquisition.plan,

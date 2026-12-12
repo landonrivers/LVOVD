@@ -140,7 +140,7 @@
       if (!option) { option = document.createElement('option'); option.value = id; list.append(option); }
       const job = currentJob(id), name = entry.snapshot.source?.name || 'Preparing local file…';
       const importing = intakeBatch?.items.find(item => item.id === id && !['ready', 'cancelled'].includes(item.status));
-      const label = name + (job ? ' — ' + job.status : importing ? ' — ' + importing.status : entry.snapshot.intakePending ? ' — waiting' : '');
+      const label = name + (job ? ' — ' + job.status : importing ? ' — ' + importing.status : entry.snapshot.intakePending ? ' — ' + entry.snapshot.status : '');
       if (option.textContent !== label) option.textContent = label;
       if (option.selected !== (id === workspaceId)) option.selected = id === workspaceId;
     }
@@ -453,11 +453,15 @@
     if (transport) {
       nativeImporting = Boolean(data.importing);
       const note = $('#native-intake-status'), stop = $('#native-intake-cancel');
-      note.textContent = data.editorAcquisitionId ? 'Acquiring source video…' : nativeImporting ? 'Copying selected files…' : data.intakeFailure?.message || '';
+      const playlist = data.playlistIntake;
+      const copy = playlist ? (nativeImporting ? 'Adding playlist videos · ' + playlist.added + ' of ' + playlist.total + ' added' :
+        'Added ' + playlist.added + ' of ' + playlist.total + ' playlist videos.' + (data.intakeFailure ? ' ' + data.intakeFailure.message : '')) :
+        data.editorAcquisitionId ? 'Acquiring source video…' : nativeImporting ? 'Copying selected files…' : data.intakeFailure?.message || '';
+      if (note.textContent !== copy) note.textContent = copy;
       note.hidden = !note.textContent;
       stop.dataset.workbenchId = collectionId;
       stop.dataset.operationId = data.editorAcquisitionId || '';
-      stop.textContent = data.editorAcquisitionId ? 'Cancel acquisition' : 'Cancel adding files';
+      stop.textContent = playlist ? 'Cancel playlist import' : data.editorAcquisitionId ? 'Cancel acquisition' : 'Cancel adding files';
       stop.hidden = !nativeImporting;
     }
     // Descriptors have no source or inspection until the real acquisition starts.
@@ -510,6 +514,23 @@
     return openEditorIntake(key, previewIsCurrent, workbenchId => transport.editDownloadSource({
       workbenchId, operationId: root.crypto.randomUUID(), previewId, options
     }));
+  }
+  async function openDownloadPlaylist(previewId, entryIds, options, isCurrent) {
+    const owner = await ensureCollection();
+    if (!isCurrent()) return;
+    try {
+      const data = await transport.importDownloadPlaylist({
+        workbenchId: owner, operationId: root.crypto.randomUUID(), previewId, entryIds, options
+      });
+      if (collectionId === owner && data) acceptCollection(data);
+    } catch (error) {
+      if (collectionId === owner && isCurrent() && !nativeImporting) {
+        const note = $('#native-intake-status');
+        note.textContent = error.message;
+        note.hidden = false;
+      }
+      throw error;
+    }
   }
   function openSavedVideo(jobId, index, isCurrent) {
     return openEditorIntake(JSON.stringify([jobId, index]), isCurrent, workbenchId =>
@@ -872,7 +893,10 @@
   async function discard() {
     if (discarding || removals.has(workspaceId)) return;
     saveSelected();
-    if (entryHasWork(entries.get(workspaceId)) && !root.confirm('Remove this file and discard its cuts, output settings, and temporary results? Any queued or running work for this file will be cancelled.')) return;
+    const selected = entries.get(workspaceId);
+    if (entryHasWork(selected) && !root.confirm(transport && selected.snapshot.intakePending
+      ? 'Remove this file and stop adding the rest of the playlist? Files already added will remain.'
+      : 'Remove this file and discard its cuts, output settings, and temporary results? Any queued or running work for this file will be cancelled.')) return;
     if (!workspaceId) { reset('Local copy cancelled. Cleanup of any partial copy will be attempted.'); return; }
     const id = workspaceId, entry = entries.get(id);
     ++generation;
@@ -1335,7 +1359,7 @@
   });
   document.addEventListener('lvovd:workspace-import-playlist', event => importPlaylist(event.detail));
   document.addEventListener('lvovd:workspace-acquire-url', event => acquire(event.detail));
-  root.LVOVDLocalWorkspace = { accept, openDownloadSource, openSavedVideo, profileState() { saveSelected(); return profile?.state() || null; },
+  root.LVOVDLocalWorkspace = { accept, openDownloadSource, openDownloadPlaylist, openSavedVideo, profileState() { saveSelected(); return profile?.state() || null; },
     collectionState() { saveSelected(); return { collectionId, selectedId: workspaceId, entries: [...entries.values()].map(entry => ({ ...entry.profile?.state(), workspace: structuredClone(entry.snapshot) })), jobs: structuredClone(jobs), limits: structuredClone(limits), intake: structuredClone(intakeBatch) }; } };
   publish();
   if (transport) transport.ready.then(ensureCollection).then(refreshRecovery).catch(error => message(error.message, true));

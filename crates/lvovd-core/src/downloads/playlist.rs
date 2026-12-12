@@ -1,6 +1,8 @@
 use super::{DownloadPreview, Profile, options::Choices, provider};
+use crate::{AppError, Result};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{collections::HashSet, time::Duration};
 use url::Url;
 use uuid::Uuid;
@@ -15,11 +17,14 @@ pub struct Playlist {
 }
 
 #[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct Entry {
     pub(super) id: Uuid,
     pub(super) title: String,
     duration: Option<f64>,
     selectable: bool,
+    pub(super) editor_eligible: bool,
+    pub(super) history_key: Option<String>,
     #[serde(skip)]
     pub(super) source: Option<Url>,
     #[serde(skip)]
@@ -58,6 +63,10 @@ impl Playlist {
                     title,
                     duration,
                     selectable: source.is_some(),
+                    editor_eligible: source.is_some() && entry["vcodec"].as_str() != Some("none"),
+                    history_key: source
+                        .as_ref()
+                        .map(|url| format!("{:x}", Sha256::digest(url.as_str()))),
                     source,
                 }
             })
@@ -91,6 +100,29 @@ impl Playlist {
             ..Choices::default()
         };
     }
+
+    pub(super) fn selected(&self, entry_ids: &[Uuid]) -> Result<Vec<&Entry>> {
+        if entry_ids.is_empty() || entry_ids.len() > LIMIT {
+            return Err(invalid_selection());
+        }
+        let ids: HashSet<_> = entry_ids.iter().copied().collect();
+        let entries: Vec<_> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.selectable && ids.contains(&entry.id))
+            .collect();
+        if entries.len() != ids.len() {
+            return Err(invalid_selection());
+        }
+        Ok(entries)
+    }
+}
+
+pub(super) fn invalid_selection() -> AppError {
+    AppError::new(
+        "PLAYLIST_SELECTION",
+        "Choose up to 100 available items from the current playlist Preview.",
+    )
 }
 
 fn entry_url(entry: &Value, collection: &Url) -> Option<Url> {
@@ -129,6 +161,11 @@ fn entry_url(entry: &Value, collection: &Url) -> Option<Url> {
     })
 }
 
-pub(super) fn courtesy_delay() -> Duration {
-    Duration::from_millis(500 + (Uuid::new_v4().as_u128() % 501) as u64)
+pub(crate) async fn courtesy_pause(cancel: &crate::process::CancellationToken) -> bool {
+    let delay = Duration::from_millis(500 + (Uuid::new_v4().as_u128() % 501) as u64);
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => false,
+        _ = tokio::time::sleep(delay) => true,
+    }
 }

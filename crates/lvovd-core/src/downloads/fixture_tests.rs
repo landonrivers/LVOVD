@@ -39,6 +39,16 @@ async fn fixture_server(root: Arc<TempDir>, sponsor_requests: Arc<AtomicUsize>) 
                     let _ = output.write_all(body).await;
                     return;
                 }
+                if name == "limited.srt" {
+                    std::fs::write(root.path().join("limited-request"), b"429").unwrap();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.is_empty() {
+                            break;
+                        }
+                    }
+                    let _ = output.write_all(b"HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+                    return;
+                }
                 if !["v.mp4", "a.m4a", "cover.jpg", "captions.srt"].contains(&name) {
                     let _ = output
                         .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
@@ -89,6 +99,86 @@ async fn fixture_server(root: Arc<TempDir>, sponsor_requests: Arc<AtomicUsize>) 
         }
     });
     format!("http://{address}")
+}
+
+#[tokio::test]
+async fn caption_only_prefers_matching_original_and_reports_real_rejections() {
+    let root = Arc::new(tempfile::tempdir().unwrap());
+    let base = fixture_server(root.clone(), Arc::new(AtomicUsize::new(0))).await;
+    let cue = "1\n00:00:00,000 --> 00:00:01,000\nOriginal cue\n";
+    std::fs::write(root.path().join("captions.srt"), cue).unwrap();
+    let limited = json!([{"ext":"srt","url":format!("{base}/limited.srt")}]);
+    let info = json!({"id":"fixture","title":"Fixture","extractor":"youtube","extractor_key":"Youtube",
+        "url":format!("{base}/v.mp4"),"ext":"mp4",
+        "formats":[{"url":format!("{base}/v.mp4"),"format_id":"v","ext":"mp4","vcodec":"avc1","acodec":"mp4a"}],
+        "automatic_captions":{"en":limited,"fr":limited,
+            "en-orig":[{"ext":"srt","url":format!("{base}/captions.srt")}]}
+    });
+    let bytes = serde_json::to_vec(&info).unwrap();
+    let fixture = root.path().join("source.info.json");
+    std::fs::write(&fixture, &bytes).unwrap();
+    let url = provider::validate_url("https://example.invalid/fixture").unwrap();
+    let preview = provider::metadata(&bytes, &url).unwrap().0;
+    let tool =
+        |name: &str| PathBuf::from(std::env::var_os(format!("LVOVD_DESKTOP_{name}")).unwrap());
+    let tools = Tools {
+        ffmpeg: tool("FFMPEG"),
+        ffprobe: tool("FFPROBE"),
+        node: tool("NODE"),
+        ytdlp: tool("YTDLP"),
+    };
+    let supervisor = Supervisor::default();
+    let cancel = CancellationToken::new();
+    for language in ["fr", "en"] {
+        let plan = serde_json::from_value::<DownloadOptions>(json!({
+            "content":"extras","subtitles":{"mode":"both","languages":language}
+        }))
+        .unwrap()
+        .plan(&preview)
+        .unwrap();
+        let task = root.path().join(language);
+        std::fs::create_dir(&task).unwrap();
+        let section = &plan.sections[0];
+        let mut args = provider::acquire_args(&tools, &url, &plan, section, &task, false).unwrap();
+        args.truncate(args.len() - 2);
+        args.extend(["--load-info-json".into(), fixture.as_os_str().into()]);
+        let result = supervisor
+            .run_provider_owned(
+                Request {
+                    executable: &tools.ytdlp,
+                    args: &args,
+                    deadline: Duration::from_secs(30),
+                    diagnostic_limit: 1024 * 1024,
+                    cancel: &cancel,
+                },
+                &task,
+                root.clone(),
+            )
+            .await;
+        if language == "fr" {
+            // --load-info-json can suppress the underlying HTTP diagnostic.
+            assert!(result.is_err());
+            assert!(root.path().join("limited-request").exists());
+            std::fs::remove_file(root.path().join("limited-request")).unwrap();
+            continue;
+        }
+        result.unwrap();
+        assert!(!root.path().join("limited-request").exists());
+        let files = outputs::collect(
+            &tools,
+            &supervisor,
+            &plan,
+            section,
+            &task,
+            root.clone(),
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].name, "Fixture [fixture].en.srt");
+        assert_eq!(std::fs::read_to_string(&files[0].path).unwrap(), cue);
+    }
 }
 
 #[tokio::test]
@@ -196,6 +286,10 @@ async fn exported_streams_sections_and_companions_from_reviewed_formats() {
             "extras",
             json!({"content":"extras","thumbnail":true,"metadata":true,"subtitles":{"mode":"both","languages":"en,fr"}}),
         ),
+        (
+            "partial",
+            json!({"content":"extras","metadata":true,"subtitles":{"mode":"both","languages":"zz"}}),
+        ),
     ] {
         let plan = serde_json::from_value::<DownloadOptions>(options)
             .unwrap()
@@ -244,6 +338,16 @@ async fn exported_streams_sections_and_companions_from_reviewed_formats() {
             .await
             .unwrap_or_else(|e| panic!("{scenario}: {e:?}"));
             let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+            let missing = outputs::missing_extras(
+                &plan.options,
+                files.iter().map(|file| file.suffix.as_str()),
+            );
+            if scenario == "partial" {
+                assert_eq!(names, ["Fixture [fixture].info.json"]);
+                assert_eq!(missing, BTreeSet::from(["captions (zz)".into()]));
+                continue;
+            }
+            assert!(missing.is_empty(), "{scenario}: {missing:?}");
             if scenario == "extras" {
                 assert_eq!(
                     names,

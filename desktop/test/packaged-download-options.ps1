@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory)][string]$Receipt,
     [string]$AssetSession,
     [switch]$SaveEditorCopy,
-    [ValidateSet('Fixture','Captions','AutomaticCaptions','SponsorBlock','Extras','Profiles','EditSource')][string]$Scenario='Fixture'
+    [ValidateSet('Fixture','Captions','AutomaticCaptions','SponsorBlock','Extras','Profiles','EditSource','Playlist')][string]$Scenario='Fixture'
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -97,17 +97,37 @@ function Preview($Url) {
 function Count-Named($Name) {
     $window.FindAll($scope,[Windows.Automation.PropertyCondition]::new($ae::NameProperty,$Name)).Count
 }
-function Save-Selection([int]$Expected) {
+function Get-HistoryOutcomes {
+    $list=Find-Control $window $ae::AutomationIdProperty 'desktop-history-list'
+    if (!$list) {return}
+    foreach ($control in $list.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)) {
+        $id=$control.Current.AutomationId
+        if ($id -like 'history-outcome-*') {
+            [pscustomobject]@{Id=$id; Summary=$control.Current.Name}
+        }
+    }
+}
+function Save-Selection([int]$Expected, [switch]$MissingExtras) {
     $before=@(Get-ChildItem -LiteralPath $Destination -File | ForEach-Object FullName)
-    $saved=Count-Named 'Open File'
-    $failed=Count-Named 'Failed'
+    $previous=@(Get-HistoryOutcomes | ForEach-Object Id)
+    $wanted=if (!$Expected) {'Failed'} elseif ($MissingExtras) {'Saved with missing extras'} else {'Saved'}
+    if ($Scenario -eq 'Playlist') { $wanted="$Expected saved" }
     Invoke-Control (ById 'download-start')
     $end=[DateTime]::UtcNow.AddMinutes(5)
     do {
-        if ((Count-Named 'Open File') -gt $saved) {break}
-        if ((Count-Named 'Failed') -gt $failed) {
-            if ($Expected -eq 0) {break}
-            throw 'Packaged acquisition failed before saving the selected outputs.'
+        # An Open File button can appear while later outputs are still saving.
+        # A failed acquisition leaves the queue and is recorded only in History.
+        $newOutcome=Get-HistoryOutcomes | Where-Object { $_.Id -notin $previous -and $_.Summary } | Select-Object -First 1
+        if ($newOutcome) {
+            $status=$newOutcome.Summary.Split([char]0xb7)[0].Trim()
+            if ($Scenario -eq 'Playlist' -and $status -ne $wanted -and $newOutcome.Summary -notmatch 'failed|cancelled') {
+                Start-Sleep -Milliseconds 250
+                continue
+            }
+            if ($status -ne $wanted -or ($Scenario -eq 'Playlist' -and $newOutcome.Summary -match 'failed|cancelled')) {
+                throw "Expected '$wanted' in Download History, got '$($newOutcome.Summary)'."
+            }
+            break
         }
         Start-Sleep -Milliseconds 250
     } while ([DateTime]::UtcNow -lt $end)
@@ -123,7 +143,7 @@ function Set-Captions($Mode,$Language) {
     Set-Text 'dl-langs' $Language
 }
 function Probe($File) {
-    $json=& $ffprobe -v error -show_entries 'stream=codec_type,codec_name:format=duration:chapter=start_time,end_time:chapter_tags=title' -of json $File
+    $json=& $ffprobe -v error -show_entries 'stream=codec_type,codec_name,height:format=duration:chapter=start_time,end_time:chapter_tags=title' -of json $File
     if ($LASTEXITCODE) {throw 'FFprobe could not read a saved output.'}
     $json | Out-String | ConvertFrom-Json
 }
@@ -174,7 +194,32 @@ try {
         if (!$ready.Wait(30000) -or !$ready.Result) {throw 'Download fixture did not start.'}
         $urls=$ready.Result | ConvertFrom-Json
     }
-    if ($Scenario -eq 'Profiles') {
+    if ($Scenario -eq 'Playlist') {
+        # Opt-in only. Keep source URLs, titles and output paths out of the receipt.
+        if (!$env:LVOVD_QA_PLAYLIST_URL) {throw 'Provide a maintainer-owned playlist URL.'}
+        Preview $env:LVOVD_QA_PLAYLIST_URL
+        Invoke-Control (ById 'playlist-none')
+        $group=ById 'download-playlist'
+        $checkboxes=[Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty,[Windows.Automation.ControlType]::CheckBox)
+        $choices=@(foreach ($box in $group.FindAll($scope,$checkboxes)) {
+            if ($box.Current.IsEnabled -and $box.Current.Name -match '\s(\d+):(\d\d)$') {
+                [pscustomobject]@{Box=$box; Seconds=[int]$Matches[1]*60+[int]$Matches[2]}
+            }
+        })
+        $pair=@($choices | Where-Object { $_.Seconds -gt 0 -and $_.Seconds -le 600 } | Sort-Object Seconds | Select-Object -First 2)
+        if ($pair.Count -ne 2) {throw 'Need two selectable videos under ten minutes for this live check.'}
+        foreach ($item in $pair) { $item.Box.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle() }
+        Select-Choice 'dl-height' 'Up to 360p'
+        if ((ById 'download-start').Current.Name -ne 'Download Selected (2)') {throw 'Unexpected playlist selection.'}
+        $files=@(Save-Selection 2)
+        foreach ($file in $files) {
+            $facts=Probe $file
+            if ((($facts.streams.codec_type | Sort-Object) -join ',') -ne 'audio,video') {throw 'Expected playable audio and video.'}
+            $height=($facts.streams | Where-Object codec_type -eq 'video').height
+            if ([int]$height -le 0 -or [int]$height -gt 360) {throw 'Playlist resolution exceeded the selected cap.'}
+            Record-File 'playlist' $file
+        }
+    } elseif ($Scenario -eq 'Profiles') {
         for ($i=0;$i -lt $urls.cases.Count;$i++) {
             $case=$urls.cases[$i]
             Preview $case.url
@@ -304,6 +349,14 @@ try {
         Set-Captions 'Creator and automatic' 'zz'
         [void](Save-Selection 0)
         $evidence.unavailableLanguage='Failed without publication'
+        Preview $urls.captions
+        Set-Captions 'Creator and automatic' 'zz'
+        Check-Choice $ae::AutomationIdProperty 'dl-metadata'
+        $file=Save-Selection 1 -MissingExtras
+        if (!$file.EndsWith('.info.json') -or !(Get-Content -Raw -LiteralPath $file | ConvertFrom-Json).id) {
+            throw 'The available metadata did not survive a missing caption.'
+        }
+        Record-File 'partial-extras' $file
     } elseif ($Scenario -eq 'Extras') {
         $url=$env:LVOVD_QA_EXTRAS_URL
         $sourceId=$env:LVOVD_QA_EXTRAS_ID

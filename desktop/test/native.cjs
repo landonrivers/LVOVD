@@ -5,14 +5,17 @@ const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
 const { setTimeout: delay } = require('node:timers/promises');
 const { environment } = require('../../scripts/desktop.cjs');
-const { downloadScenario, playlistScenario, startProvider } = require('./download.cjs');
+const { downloadScenario, playlistScenario, playlistIntakeScenario, startProvider } = require('./download.cjs');
 const { captureLayout, checkEditorFlow } = require('./layout.cjs');
 const replay = require('./provider-replay.cjs');
 const root = path.resolve(__dirname, '../..');
 const resultDir = path.join(root, 'desktop/test-results');
 fs.mkdirSync(resultDir, { recursive: true });
 const env = environment().env;
-const playlistOnly = process.argv.includes('--playlist-only');
+const downloadOnly = process.argv.includes('--download-only');
+const playlistIntakeOnly = process.argv.includes('--playlist-intake-only');
+const playlistHistoryOnly = process.argv.includes('--playlist-history-only');
+const playlistOnly = playlistHistoryOnly || playlistIntakeOnly || process.argv.includes('--playlist-only');
 const ffmpeg = env.LVOVD_DESKTOP_FFMPEG;
 assert.ok(ffmpeg, 'FFmpeg must be installed for the native playback gate');
 function generate(name, args) {
@@ -45,18 +48,20 @@ async function waitForDriver(port, child) {
   }
   throw new Error('Native driver did not become ready');
 }
-async function scenario(file, index, provider, providerReplay, playlist = false) {
+async function scenario(file, index, provider, providerReplay, playlist = false, restoreConfig) {
   const port = 4455 + index, log = fs.openSync(path.join(resultDir, `native-${index}.log`), 'w');
   // Exercise the same tool discovery as a direct executable launch, without the
   // Node development wrapper's LVOVD_DESKTOP_* tool-path overrides.
   const directEnv = { ...env, TAURI_WEBDRIVER_PORT: String(port), LVOVD_DESKTOP_TEST_FILE: file,
     LVOVD_DESKTOP_TEST_MEDIA_CONTENTION: '1' };
-  const config = fs.mkdtempSync(path.join(resultDir, 'native-config-'));
+  const config = restoreConfig || fs.mkdtempSync(path.join(resultDir, 'native-config-'));
   directEnv.LVOVD_DESKTOP_TEST_CONFIG = config;
   const destination = path.join(config, 'Downloads');
-  fs.mkdirSync(destination);
   const processedFolder = destination;
-  fs.writeFileSync(path.join(config, 'download-destination.json'), JSON.stringify({ folder: destination }));
+  if (!restoreConfig) {
+    fs.mkdirSync(destination);
+    fs.writeFileSync(path.join(config, 'download-destination.json'), JSON.stringify({ folder: destination }));
+  }
   directEnv.LVOVD_DESKTOP_TEST_DOWNLOAD_FOLDER = destination;
   if (index === 3) directEnv.LVOVD_DESKTOP_TEST_INTERRUPT_PROXY = '1';
   for (const key of ['FFPROBE', 'FFMPEG', 'NODE', 'YTDLP']) delete directEnv['LVOVD_DESKTOP_' + key];
@@ -84,12 +89,36 @@ async function scenario(file, index, provider, providerReplay, playlist = false)
     await browser.waitUntil(async () => (await browser.$('#connection').getText()).startsWith('Desktop ·'), { timeout: 15000 });
     await browser.waitUntil(async () => (await browser.$$('#runtime span')).length === 4, { timeout: 10000, timeoutMsg: 'Bounded runtime health did not finish' });
     assert.equal(await browser.$('#desktop-download').isDisplayed(), true, 'Download must be the initial application view');
-    if (playlist) {
-      await playlistScenario(browser, provider, destination, env.LVOVD_DESKTOP_FFPROBE);
+    if (restoreConfig) {
+      await browser.waitUntil(() => browser.execute(() =>
+        document.querySelectorAll('#desktop-history-list > li details ul > li').length === 4),
+      { timeout: 10000, timeoutMsg: 'Saved playlist files did not survive a native restart' });
+      const record = browser.$('#desktop-history-list > li:first-child');
+      await record.$('summary').click();
+      assert.equal((await record.$$('button=Open File')).length, 4);
+      assert.equal((await record.$$('button=Show in Folder')).length, 4);
+      const before = provider.mediaReads();
+      await record.$('button=Use Again').click();
+      await browser.waitUntil(() => browser.execute(() =>
+        document.querySelectorAll('#playlist-entries input:checked').length === 2 &&
+        document.getElementById('dl-metadata').checked && document.getElementById('dl-height').value === '360' &&
+        document.getElementById('dl-profile-maximum').checked), {timeout: 30000});
+      assert.equal((await browser.$$('#download-jobs > li')).length, 0);
+      assert.deepEqual(provider.mediaReads(), before);
+      console.log('PASS native relaunch restored playlist History, file actions and Preview without acquiring media');
       await shutdown();
       return;
     }
-    if (index === 0) await downloadScenario(browser, provider, destination, env.LVOVD_DESKTOP_FFPROBE, resultDir, ffmpeg, processedFolder);
+    if (playlist) {
+      if (!playlistIntakeOnly) await playlistScenario(browser, provider, destination, env.LVOVD_DESKTOP_FFPROBE);
+      if (!playlistHistoryOnly) await playlistIntakeScenario(browser, provider, destination);
+      await shutdown();
+      return config;
+    }
+    if (index === 0) {
+      await downloadScenario(browser, provider, destination, env.LVOVD_DESKTOP_FFPROBE, resultDir, ffmpeg, processedFolder);
+      if (downloadOnly) return await shutdown();
+    }
     if (providerReplay) await replay.verify(browser, providerReplay, destination, env.LVOVD_DESKTOP_FFPROBE, ffmpeg);
     await browser.$('#nav-download').click();
     await browser.execute(() => { window.__errors=[]; window.addEventListener('error',e=>window.__errors.push(e.message)); window.addEventListener('unhandledrejection',e=>window.__errors.push(String(e.reason))); });
@@ -424,7 +453,9 @@ async function expectEmptyFiles(browser) {
 (async () => {
   const provider = await startProvider(video, playlistOnly ? undefined : ffmpeg);
   try {
-    await scenario(video, 4, provider, undefined, true);
+    if (downloadOnly) return await scenario(video, 0, provider);
+    const config = await scenario(video, 4, provider, undefined, true);
+    if (!playlistIntakeOnly) await scenario(video, 5, provider, undefined, true, config);
     if (playlistOnly) return;
     await scenario(video, 0, provider);
     const fixture = await replay.start(provider, ffmpeg);

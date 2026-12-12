@@ -86,6 +86,43 @@ pub enum SubtitleMode {
     Auto,
     Both,
 }
+
+impl Subtitles {
+    // YouTube can offer a translated track under a plain language code and a
+    // separate original under <code>-orig. Prefer an exact creator match in
+    // Both mode. Never rewrite a pattern, exclusion or explicit original ID.
+    fn original_codes(&self, preview: &DownloadPreview) -> BTreeSet<String> {
+        let codes: Vec<_> = self.languages.split(',').map(str::trim).collect();
+        if preview.source != "YouTube"
+            || preview.playlist.is_some()
+            || matches!(self.mode, SubtitleMode::Manual)
+            || codes.iter().any(|code| {
+                code.is_empty()
+                    || *code == "all"
+                    || code.starts_with('-')
+                    || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+        {
+            return BTreeSet::new();
+        }
+        let c = &preview.choices;
+        codes
+            .iter()
+            .filter_map(|&code| {
+                let original = format!("{code}-orig");
+                let creator = matches!(self.mode, SubtitleMode::Both)
+                    && c.manual_languages
+                        .iter()
+                        .any(|id| id == code || id == &original);
+                (!creator
+                    && !code.ends_with("-orig")
+                    && !codes.contains(&original.as_str())
+                    && c.auto_languages.contains(&original))
+                .then(|| code.to_owned())
+            })
+            .collect()
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sponsor {
@@ -361,6 +398,7 @@ pub(super) struct Section {
 #[derive(Clone)]
 pub(super) struct Plan {
     pub options: DownloadOptions,
+    pub original_codes: BTreeSet<String>,
     pub profile: Profile,
     pub selector: Option<String>,
     pub sections: Vec<Section>,
@@ -520,6 +558,11 @@ impl DownloadOptions {
             .collect();
         Ok(Plan {
             selected,
+            original_codes: self
+                .subtitles
+                .as_ref()
+                .map(|s| s.original_codes(preview))
+                .unwrap_or_default(),
             options: self,
             profile,
             selector,
@@ -626,9 +669,25 @@ impl Plan {
             if !matches!(s.mode, SubtitleMode::Manual) {
                 add(&["--write-auto-subs"])
             }
+            let languages = if self.original_codes.is_empty() {
+                s.languages.clone()
+            } else {
+                s.languages
+                    .split(',')
+                    .map(str::trim)
+                    .map(|code| {
+                        if self.original_codes.contains(code) {
+                            format!("{code}-orig")
+                        } else {
+                            code.to_owned()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            };
             add(&[
                 "--sub-langs",
-                &s.languages,
+                &languages,
                 "--sub-format",
                 "srt/best",
                 "--convert-subs",

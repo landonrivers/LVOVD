@@ -1,7 +1,7 @@
 use crate::{AppState, download_destination::Destination};
 use lvovd_core::{
     AppError, Result,
-    downloads::{DownloadPreview, DownloadSnapshot},
+    downloads::{DownloadPage, DownloadPreview, Downloads},
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -30,6 +30,15 @@ pub(crate) struct EditSourceRequest {
     workbench_id: Uuid,
     operation_id: Uuid,
     preview_id: Uuid,
+    options: lvovd_core::downloads::EditorSourceOptions,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ImportPlaylistRequest {
+    workbench_id: Uuid,
+    operation_id: Uuid,
+    preview_id: Uuid,
+    entry_ids: Vec<Uuid>,
     options: lvovd_core::downloads::EditorSourceOptions,
 }
 #[derive(Deserialize)]
@@ -66,6 +75,8 @@ pub(crate) struct RetrySave {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct SubscribeDownloads {
     generation: u32,
+    #[serde(default)]
+    page: usize,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -77,7 +88,7 @@ pub(crate) struct DownloadAck {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DownloadEnvelope {
     connection_id: Uuid,
-    snapshot: DownloadSnapshot,
+    snapshot: DownloadPage,
 }
 
 #[derive(Default)]
@@ -90,19 +101,22 @@ struct DownloadConnection {
     channel: Channel<DownloadEnvelope>,
     sent: u64,
     awaiting_ack: bool,
+    page: usize,
 }
 impl DownloadSubscription {
-    pub(crate) fn publish(&mut self, snapshot: DownloadSnapshot) {
+    pub(crate) fn publish(&mut self, downloads: &Downloads) {
         let Some(connection) = self.current.as_mut() else {
             return;
         };
         if connection.awaiting_ack {
             return;
         }
+        let snapshot = downloads.page(connection.page);
         if snapshot.revision <= connection.sent {
             return;
         }
         let revision = snapshot.revision;
+        let page = snapshot.page;
         if connection
             .channel
             .send(DownloadEnvelope {
@@ -114,6 +128,7 @@ impl DownloadSubscription {
             self.current = None;
         } else {
             connection.sent = revision;
+            connection.page = page;
             connection.awaiting_ack = true;
         }
     }
@@ -132,13 +147,14 @@ pub(crate) fn subscribe_downloads(
             "The download connection was replaced.",
         ));
     }
-    let snapshot = state.downloads.snapshot();
+    let snapshot = state.downloads.page(request.page);
     let id = Uuid::new_v4();
     subscription.current = Some(DownloadConnection {
         id,
         channel,
         sent: snapshot.revision,
         awaiting_ack: true,
+        page: snapshot.page,
     });
     subscription.generation = request.generation;
     Ok(DownloadEnvelope {
@@ -161,7 +177,7 @@ pub(crate) fn acknowledge_downloads(
             AppError::new("CONNECTION_STALE", "The download connection was replaced.")
         })?;
     connection.awaiting_ack = false;
-    subscription.publish(state.downloads.snapshot());
+    subscription.publish(&state.downloads);
     Ok(())
 }
 
@@ -279,6 +295,27 @@ pub(crate) async fn edit_download_source(
     })
 }
 #[tauri::command]
+pub(crate) async fn import_playlist(
+    state: State<'_, AppState>,
+    request: ImportPlaylistRequest,
+) -> Result<lvovd_core::workbenches::Snapshot> {
+    let downloads = state.downloads.clone();
+    let entries =
+        downloads.review_playlist_editor(request.preview_id, request.entry_ids, request.options)?;
+    let snapshot = state
+        .workbenches
+        .import_playlist(
+            request.workbench_id,
+            request.operation_id,
+            downloads,
+            entries,
+        )
+        .await;
+    state.publish();
+    snapshot
+}
+
+#[tauri::command]
 pub(crate) fn cancel_edit_download_source(
     state: State<'_, AppState>,
     request: CancelEditSource,
@@ -307,16 +344,18 @@ pub(crate) async fn edit_saved_video(
 pub(crate) async fn start_download(
     state: State<'_, AppState>,
     request: StartRequest,
-) -> Result<DownloadSnapshot> {
+) -> Result<()> {
     let folder = state.destinations.capture(request.destination_id)?;
     let owner = state.downloads.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        owner.enqueue_selected(
-            request.preview_id,
-            folder,
-            request.options,
-            request.entry_ids,
-        )
+        owner
+            .enqueue_selected(
+                request.preview_id,
+                folder,
+                request.options,
+                request.entry_ids,
+            )
+            .map(|_| ())
     })
     .await
     .map_err(|_| AppError::new("DOWNLOAD_START", "Could not add the download. Try again."))?
@@ -325,14 +364,14 @@ pub(crate) async fn start_download(
 pub(crate) async fn cancel_download(
     state: State<'_, AppState>,
     request: DownloadJobRequest,
-) -> Result<DownloadSnapshot> {
+) -> Result<()> {
     state.downloads.cancel(request.job_id)
 }
 #[tauri::command]
 pub(crate) async fn retry_download_save(
     state: State<'_, AppState>,
     request: RetrySave,
-) -> Result<DownloadSnapshot> {
+) -> Result<()> {
     let folder = state.destinations.capture(request.destination_id)?;
     let owner = state.downloads.clone();
     tauri::async_runtime::spawn_blocking(move || owner.retry_save(request.job_id, folder))

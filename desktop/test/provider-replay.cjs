@@ -216,7 +216,7 @@ async function verify(browser, fixture, destination, ffprobe, ffmpeg) {
   const before = fs.readdirSync(destination).sort();
   const reads = fixture.mediaReads();
   fixture.rejectImage();
-  assert.deepEqual(await save('Rejected thumbnail', 'failed'), []);
+  await require('./download.cjs').expectDownloadFailure(browser);
   assert.ok(fixture.rejectedReads() > 0);
   assert.equal(fixture.mediaReads(), reads);
   assert.deepEqual(fs.readdirSync(destination).sort(), before);

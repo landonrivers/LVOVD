@@ -150,6 +150,7 @@ pub(super) fn editor_args(
             "0",
             "--fragment-retries",
             "0",
+            "--abort-on-unavailable-fragments",
             "--extractor-retries",
             "0",
             "--file-access-retries",
@@ -667,5 +668,20 @@ mod tests {
             super::super::provider_error(b"HTTP 429 https://private.invalid/?token=sensitive");
         assert_eq!(message.code, "PROVIDER_LIMIT");
         assert!(!message.message.contains("sensitive"));
+        let classify = super::super::provider_error;
+        let caption = classify(
+            b"ERROR: Unable to download subtitles for 'en': HTTP Error 429: Too Many Requests",
+        );
+        assert_eq!(caption.code, "PROVIDER_LIMIT");
+        assert!(caption.message.contains("captions"));
+        assert_ne!(
+            classify(b"ERROR: unable to download https://example.invalid/rate-limited/file429")
+                .code,
+            "PROVIDER_LIMIT"
+        );
+        assert_eq!(
+            classify(b"WARNING: HTTP 429 for artwork\nERROR: Requested format is unavailable").code,
+            "PROVIDER_FORMAT"
+        );
     }
 }

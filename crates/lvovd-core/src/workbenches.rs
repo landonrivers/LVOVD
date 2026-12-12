@@ -5,7 +5,7 @@ use crate::{
     analysis::{Analysis, Kind},
     assets::{Asset, Assets, Source},
     capabilities::CapabilityDiscovery,
-    downloads::{Downloads, EditorAcquisition, SavedVideo},
+    downloads::{Downloads, EditorAcquisition, SavedVideo, courtesy_pause},
     media::{Library, Reader},
     process::CancellationToken,
     processing_operation::{Admission, Processing, Published, ReviewRequest},
@@ -44,6 +44,7 @@ struct Workbench {
     intake_failure: Option<AppError>,
     intake_cancel: Option<CancellationToken>,
     editor_acquisition_id: Option<Uuid>,
+    playlist_intake: Option<PlaylistIntake>,
     discarded: bool,
     cancel: CancellationToken,
     touched: Instant,
@@ -84,6 +85,7 @@ pub struct Snapshot {
     pub discarded: bool,
     pub importing: bool,
     pub editor_acquisition_id: Option<Uuid>,
+    pub playlist_intake: Option<PlaylistIntake>,
     pub intake_failure: Option<AppError>,
     pub sources: Vec<Source>,
     pub cleanup: Vec<Uuid>,
@@ -103,9 +105,27 @@ pub struct Intake {
     pub failure: Option<AppError>,
 }
 
+#[derive(Clone, Serialize)]
+pub struct PlaylistIntake {
+    pub added: usize,
+    pub total: usize,
+    pub pending: Vec<PendingPlaylistItem>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PendingPlaylistItem {
+    pub id: Uuid,
+    pub title: String,
+    pub acquiring: bool,
+}
+
 enum IntakeFile {
     Local(PathBuf),
-    Download(Arc<Downloads>, Box<EditorAcquisition>),
+    Download {
+        id: Uuid,
+        downloads: Arc<Downloads>,
+        acquisition: Box<EditorAcquisition>,
+    },
     Saved(SavedVideo),
 }
 
@@ -158,6 +178,7 @@ impl Workbenches {
                 intake_failure: None,
                 intake_cancel: None,
                 editor_acquisition_id: None,
+                playlist_intake: None,
                 discarded: false,
                 cancel: self.0.assets.cancellation().child_token(),
                 touched: Instant::now(),
@@ -193,6 +214,7 @@ impl Workbenches {
             discarded: entry.discarded,
             importing: entry.intake_cancel.is_some(),
             editor_acquisition_id: entry.editor_acquisition_id,
+            playlist_intake: entry.playlist_intake.clone(),
             intake_failure: entry.intake_failure.clone(),
             sources: entry.sources.clone(),
             cleanup: entry.retired.iter().map(|entry| entry.id).collect(),
@@ -257,8 +279,13 @@ impl Workbenches {
     /// Only native picker/drop code supplies paths. A disconnected caller does
     /// not abandon the batch: its collection receives the eventual owned state.
     pub async fn import(&self, id: Uuid, paths: Vec<PathBuf>) -> Result<Intake> {
-        self.start_intake(id, paths.into_iter().map(IntakeFile::Local).collect(), None)
-            .await
+        self.start_intake(
+            id,
+            paths.into_iter().map(IntakeFile::Local).collect(),
+            None,
+            false,
+        )
+        .await
     }
 
     pub async fn edit_download_source(
@@ -270,7 +297,11 @@ impl Workbenches {
     ) -> Result<(Uuid, Snapshot)> {
         self.edit_intake(
             id,
-            IntakeFile::Download(downloads, Box::new(acquisition)),
+            IntakeFile::Download {
+                id: Uuid::new_v4(),
+                downloads,
+                acquisition: Box::new(acquisition),
+            },
             Some(operation_id),
         )
         .await
@@ -280,13 +311,35 @@ impl Workbenches {
         self.edit_intake(id, IntakeFile::Saved(video), None).await
     }
 
+    pub async fn import_playlist(
+        &self,
+        id: Uuid,
+        operation_id: Uuid,
+        downloads: Arc<Downloads>,
+        acquisitions: Vec<EditorAcquisition>,
+    ) -> Result<Snapshot> {
+        let files = acquisitions
+            .into_iter()
+            .map(|entry| IntakeFile::Download {
+                id: Uuid::new_v4(),
+                downloads: downloads.clone(),
+                acquisition: Box::new(entry),
+            })
+            .collect();
+        self.start_intake(id, files, Some(operation_id), true)
+            .await?;
+        self.snapshot(id)
+    }
+
     async fn edit_intake(
         &self,
         id: Uuid,
         file: IntakeFile,
         operation_id: Option<Uuid>,
     ) -> Result<(Uuid, Snapshot)> {
-        let intake = self.start_intake(id, vec![file], operation_id).await?;
+        let intake = self
+            .start_intake(id, vec![file], operation_id, false)
+            .await?;
         if let Some(error) = intake.failure {
             return Err(error);
         }
@@ -308,6 +361,7 @@ impl Workbenches {
         id: Uuid,
         files: Vec<IntakeFile>,
         operation_id: Option<Uuid>,
+        playlist: bool,
     ) -> Result<Intake> {
         let (send, receive) = tokio::sync::oneshot::channel();
         {
@@ -332,6 +386,23 @@ impl Workbenches {
                 ));
             }
             entry.editor_acquisition_id = operation_id;
+            entry.playlist_intake = playlist.then(|| PlaylistIntake {
+                added: 0,
+                total: files.len(),
+                pending: files
+                    .iter()
+                    .filter_map(|file| match file {
+                        IntakeFile::Download {
+                            id, acquisition, ..
+                        } => Some(PendingPlaylistItem {
+                            id: *id,
+                            title: acquisition.title.clone(),
+                            acquiring: false,
+                        }),
+                        _ => None,
+                    })
+                    .collect(),
+            });
             entry.intake_failure = None;
             entry.revision += 1;
             entry.touched = Instant::now();
@@ -339,7 +410,7 @@ impl Workbenches {
             entry.intake_cancel = Some(cancel.clone());
             let owner = self.clone();
             self.0.tasks.spawn(async move {
-                let result = owner.import_owned(id, files, cancel).await;
+                let result = owner.import_owned(id, files, cancel, playlist).await;
                 let _ = send.send(result);
             });
         }
@@ -355,6 +426,7 @@ impl Workbenches {
         id: Uuid,
         files: Vec<IntakeFile>,
         cancel: CancellationToken,
+        playlist: bool,
     ) -> Result<Intake> {
         let mut result = Intake {
             sources: Vec::new(),
@@ -368,8 +440,14 @@ impl Workbenches {
         if admission.is_none() {
             result.failure = Some(cancelled());
         }
-        for file in files {
-            if result.failure.is_some() {
+        let mut source_turn = None;
+        for (index, file) in files.into_iter().enumerate() {
+            if result.failure.is_some() || cancel.is_cancelled() {
+                result.failure.get_or_insert_with(cancelled);
+                break;
+            }
+            if playlist && index > 0 && !courtesy_pause(&cancel).await {
+                result.failure = Some(cancelled());
                 break;
             }
             let imported = match file {
@@ -379,11 +457,43 @@ impl Workbenches {
                         .import_cancellable(&path, &self.0.ffprobe, &cancel)
                         .await
                 }
-                IntakeFile::Download(downloads, acquisition) => {
-                    self.0
-                        .assets
-                        .acquire_source(&downloads, &acquisition, &self.0.ffprobe, &cancel)
-                        .await
+                IntakeFile::Download {
+                    id: source_id,
+                    downloads,
+                    acquisition,
+                } => {
+                    async {
+                        if source_turn.is_none() {
+                            source_turn = Some(downloads.source_turn(&cancel).await?);
+                        }
+                        if playlist {
+                            let mut registry = self.0.registry.lock().unwrap();
+                            let entry = registry
+                                .entries
+                                .iter_mut()
+                                .find(|entry| entry.id == id)
+                                .unwrap();
+                            let pending = &mut entry.playlist_intake.as_mut().unwrap().pending;
+                            let item = pending
+                                .iter_mut()
+                                .find(|item| item.id == source_id)
+                                .ok_or_else(cancelled)?;
+                            item.acquiring = true;
+                            entry.revision += 1;
+                        }
+                        self.0
+                            .assets
+                            .acquire_source(
+                                &downloads,
+                                source_id,
+                                &acquisition,
+                                &self.0.ffprobe,
+                                &cancel,
+                                source_turn.as_ref().unwrap().clone(),
+                            )
+                            .await
+                    }
+                    .await
                 }
                 IntakeFile::Saved(video) => {
                     self.0
@@ -398,6 +508,10 @@ impl Workbenches {
             match imported {
                 Ok(source) if !entry.discarded && !cancel.is_cancelled() => {
                     result.sources.push(source.clone());
+                    if let Some(progress) = &mut entry.playlist_intake {
+                        progress.added += 1;
+                        progress.pending.retain(|item| item.id != source.asset_id);
+                    }
                     entry.sources.push(source);
                 }
                 Ok(source) => {
@@ -426,7 +540,12 @@ impl Workbenches {
         let entry = registry.entries.iter_mut().find(|e| e.id == id).unwrap();
         entry.intake_cancel = None;
         entry.editor_acquisition_id = None;
-        entry.intake_failure = result.failure.clone();
+        if let Some(progress) = &mut entry.playlist_intake {
+            progress.pending.clear();
+        }
+        if entry.intake_failure.is_none() {
+            entry.intake_failure = result.failure.clone();
+        }
         entry.revision += 1;
         Ok(result)
     }
@@ -562,6 +681,17 @@ impl Workbenches {
             entry.sources.remove(index);
             self.retire(entry, source);
             entry.revision += 1;
+        } else if let Some(progress) = &mut entry.playlist_intake
+            && progress.pending.iter().any(|item| item.id == source)
+            && let Some(cancel) = &entry.intake_cancel
+        {
+            progress.pending.clear();
+            entry.intake_failure = Some(AppError::new(
+                "CANCELLED",
+                "Playlist import stopped after an importing file was removed.",
+            ));
+            entry.revision += 1;
+            cancel.cancel();
         } else if !entry.retired.iter().any(|e| e.id == source) {
             return Err(AppError::new(
                 "WORKBENCH_SOURCE",

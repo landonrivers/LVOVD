@@ -323,8 +323,9 @@ fn main() {
                         _ = shutdown_signal.cancelled() => break,
                         result = download_updates.changed() => if result.is_err() { break },
                     }
-                    let latest = download_updates.borrow_and_update().clone();
-                    download_host.state::<AppState>().download_subscription.lock().unwrap().publish(latest);
+                    let _ = *download_updates.borrow_and_update();
+                    let state = download_host.state::<AppState>();
+                    state.download_subscription.lock().unwrap().publish(&state.downloads);
                 }
             });
             let handle = app.handle().clone();
@@ -483,6 +484,7 @@ fn main() {
             choose_download_destination,
             preview_download,
             edit_download_source,
+            import_playlist,
             edit_saved_video,
             list_history,
             delete_history,

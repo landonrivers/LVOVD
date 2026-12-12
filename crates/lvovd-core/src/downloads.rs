@@ -10,6 +10,7 @@ mod options;
 mod outputs;
 mod playlist;
 pub use playlist::Playlist;
+pub(crate) use playlist::courtesy_pause;
 mod provider;
 use crate::export::destination_id;
 pub use options::DownloadOptions;
@@ -26,22 +27,20 @@ use crate::{
 };
 use serde::Serialize;
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 use tempfile::TempDir;
-use tokio::sync::{OnceCell, Semaphore, watch};
+use tokio::sync::{OnceCell, OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::task::TaskTracker;
 use url::Url;
 use uuid::Uuid;
 
 const TTL: Duration = Duration::from_secs(60 * 60);
 const CACHE_SIZE: usize = 32;
-// This first native queue sends complete snapshots. Keep saved receipts and
-// failed-save bytes reachable; never evict another job to admit a new one.
-const SNAPSHOT_ROWS: usize = 256;
+const QUEUE_PAGE_SIZE: usize = 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,6 +124,18 @@ pub struct DownloadSnapshot {
     pub jobs: Vec<DownloadJob>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPage {
+    pub revision: u64,
+    pub history_revision: u64,
+    pub failures: u64,
+    pub page: usize,
+    pub page_size: usize,
+    pub total: usize,
+    pub jobs: Vec<DownloadJob>,
+}
+
 struct Reviewed {
     preview: DownloadPreview,
     url: Url,
@@ -133,6 +144,11 @@ struct Reviewed {
 struct Prepared {
     _directory: Arc<TempDir>,
     files: Vec<PreparedFile>,
+    missing_extras: BTreeSet<String>,
+}
+struct PlaylistHistory {
+    title: String,
+    request: history::HistoryRequest,
 }
 struct Job {
     view: DownloadJob,
@@ -145,6 +161,69 @@ struct Job {
     exported: Vec<(PathBuf, Seal)>,
     updated: Instant,
     pause_before: bool,
+    playlist_history: Option<Arc<PlaylistHistory>>,
+}
+pub(crate) type SourceTurn = Arc<OwnedSemaphorePermit>;
+
+impl Job {
+    fn cancel_before_start(&mut self, note: &str) -> history::Entry {
+        self.view.status = Cancelled;
+        self.view.error = Some(note.into());
+        self.updated = Instant::now();
+        self.cancel.cancel();
+        self.history_entry(history::HistoryStatus::Cancelled, Some(note.into()))
+    }
+
+    fn history_entry(
+        &self,
+        status: history::HistoryStatus,
+        explanation: Option<String>,
+    ) -> history::Entry {
+        let (title, request) = match &self.playlist_history {
+            Some(batch) => (batch.title.clone(), batch.request.clone()),
+            None => (
+                self.view.title.clone(),
+                history::HistoryRequest {
+                    url: self.url.to_string(),
+                    options: DownloadOptions {
+                        profile: Some(self.plan.profile),
+                        ..self.plan.options.clone()
+                    },
+                    playlist_items: None,
+                },
+            ),
+        };
+        (
+            history::HistoryRecord {
+                id: self.view.playlist_id.unwrap_or(self.view.job_id),
+                title,
+                reuse: Some(request),
+                saved_at: SystemTime::UNIX_EPOCH
+                    .elapsed()
+                    .unwrap_or_default()
+                    .as_secs(),
+                filenames: self
+                    .view
+                    .saved_files
+                    .iter()
+                    .map(|file| file.name.clone())
+                    .collect(),
+                outcomes: vec![history::HistoryOutcome {
+                    job_id: self.view.job_id,
+                    title: self.view.title.clone(),
+                    status,
+                    explanation,
+                }],
+            },
+            self.exported
+                .iter()
+                .map(|(path, seal)| history::ExportReceipt {
+                    path: path.clone(),
+                    seal: seal.clone(),
+                })
+                .collect(),
+        )
+    }
 }
 type PreviewCell = Arc<OnceCell<Result<DownloadPreview>>>;
 struct PreviewWaiter<'a> {
@@ -168,6 +247,8 @@ impl Drop for PreviewWaiter<'_> {
 #[derive(Default)]
 struct State {
     revision: u64,
+    history_revision: u64,
+    failures: u64,
     jobs: Vec<Job>,
     reviews: VecDeque<Reviewed>,
     pending: HashMap<Url, PreviewCell>,
@@ -198,7 +279,7 @@ pub struct Downloads {
     root: TempDir,
     source: Arc<Semaphore>,
     supervisor: Supervisor,
-    channel: watch::Sender<DownloadSnapshot>,
+    channel: watch::Sender<u64>,
     cancel: CancellationToken,
     tasks: TaskTracker,
     history: Arc<history::CompletedHistory>,
@@ -220,12 +301,25 @@ fn directory_error() -> AppError {
     )
 }
 pub(crate) fn provider_error(stderr: &[u8]) -> AppError {
-    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
-    let (code, message) = if text.contains("429") || text.contains("rate limit") {
-        (
-            "PROVIDER_LIMIT",
-            "The source is limiting requests. Wait before trying Preview again.",
-        )
+    static URL: std::sync::LazyLock<regex::Regex> =
+        std::sync::LazyLock::new(|| regex::Regex::new(r#"https?://[^\s<>"']+"#).unwrap());
+    static RATE_LIMIT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"\b(?:http(?: error| status(?: code)?)?[: ]+429\b|too many requests\b|rate[ -]limit(?:ed|ing)?\b)").unwrap()
+    });
+    let diagnostic = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    let text = diagnostic
+        .lines()
+        .rev()
+        .find(|line| line.trim_start().starts_with("error:"))
+        .unwrap_or(&diagnostic);
+    let text = URL.replace_all(text, "");
+    let (code, message) = if RATE_LIMIT.is_match(&text) {
+        let reason = if text.contains("subtitle") || text.contains("caption") {
+            "The source limited requests for captions. Choose creator subtitles or a language ending in -orig if available, or wait before retrying."
+        } else {
+            "The source reported too many requests. Wait before retrying."
+        };
+        ("PROVIDER_LIMIT", reason)
     } else if text.contains("private")
         || text.contains("sign in")
         || text.contains("403")
@@ -294,7 +388,7 @@ impl Downloads {
             root,
             source: Arc::new(Semaphore::new(1)),
             supervisor: Default::default(),
-            channel: watch::channel(DownloadSnapshot::default()).0,
+            channel: watch::channel(0).0,
             cancel: Default::default(),
             tasks: TaskTracker::new(),
             history: Arc::new(history),
@@ -310,19 +404,37 @@ impl Downloads {
         self.history.remove(id)
     }
     pub fn snapshot(&self) -> DownloadSnapshot {
-        self.channel.borrow().clone()
-    }
-    pub fn subscribe(&self) -> watch::Receiver<DownloadSnapshot> {
-        self.channel.subscribe()
-    }
-    fn publish(&self, state: &mut State) -> DownloadSnapshot {
-        state.revision += 1;
-        let snapshot = DownloadSnapshot {
+        let state = self.state.lock().unwrap();
+        DownloadSnapshot {
             revision: state.revision,
             jobs: state.jobs.iter().map(|j| j.view.clone()).collect(),
-        };
-        self.channel.send_replace(snapshot.clone());
-        snapshot
+        }
+    }
+    pub fn page(&self, requested: usize) -> DownloadPage {
+        let state = self.state.lock().unwrap();
+        let visible = state.jobs.iter().filter(|job| job.view.status != Failed);
+        let total = visible.clone().count();
+        let page = requested.min(total.saturating_sub(1) / QUEUE_PAGE_SIZE);
+        DownloadPage {
+            revision: state.revision,
+            history_revision: state.history_revision,
+            failures: state.failures,
+            page,
+            page_size: QUEUE_PAGE_SIZE,
+            total,
+            jobs: visible
+                .skip(page * QUEUE_PAGE_SIZE)
+                .take(QUEUE_PAGE_SIZE)
+                .map(|job| job.view.clone())
+                .collect(),
+        }
+    }
+    pub fn subscribe(&self) -> watch::Receiver<u64> {
+        self.channel.subscribe()
+    }
+    fn publish(&self, state: &mut State) {
+        state.revision += 1;
+        self.channel.send_replace(state.revision);
     }
     pub fn needs_quit_confirmation(&self) -> bool {
         let state = self.state.lock().unwrap();
@@ -401,11 +513,7 @@ impl Downloads {
             .await
             .clone()
     }
-    pub fn enqueue(
-        self: &Arc<Self>,
-        preview_id: Uuid,
-        destination: PathBuf,
-    ) -> Result<DownloadSnapshot> {
+    pub fn enqueue(self: &Arc<Self>, preview_id: Uuid, destination: PathBuf) -> Result<Vec<Uuid>> {
         self.enqueue_options(preview_id, destination, DownloadOptions::default())
     }
     pub fn enqueue_options(
@@ -413,7 +521,7 @@ impl Downloads {
         preview_id: Uuid,
         destination: PathBuf,
         options: DownloadOptions,
-    ) -> Result<DownloadSnapshot> {
+    ) -> Result<Vec<Uuid>> {
         self.enqueue_selected(preview_id, destination, options, Vec::new())
     }
     pub fn enqueue_selected(
@@ -422,43 +530,45 @@ impl Downloads {
         destination: PathBuf,
         options: DownloadOptions,
         entry_ids: Vec<Uuid>,
-    ) -> Result<DownloadSnapshot> {
+    ) -> Result<Vec<Uuid>> {
         let directory_id = destination_id(&destination)?;
         let mut state = self.state.lock().unwrap();
         let review = state.reviewed(preview_id)?;
         let plan = options.plan(&review.preview)?;
-        let invalid_selection = || {
-            AppError::new(
-                "PLAYLIST_SELECTION",
-                "Choose up to 100 available items from the current playlist Preview.",
-            )
-        };
-        let (sources, playlist_id) = if let Some(playlist) = &review.preview.playlist {
-            if entry_ids.is_empty() || entry_ids.len() > playlist::LIMIT {
-                return Err(invalid_selection());
-            }
-            let selected: HashSet<_> = entry_ids.into_iter().collect();
-            let sources: Vec<_> = playlist
-                .entries
+        let (sources, playlist_history) = if let Some(playlist) = &review.preview.playlist {
+            let entries = playlist.selected(&entry_ids)?;
+            let playlist_items = entries
                 .iter()
-                .filter_map(|entry| {
-                    if !selected.contains(&entry.id) {
-                        return None;
-                    }
-                    Some((
-                        entry.source.as_ref()?.clone(),
+                .filter_map(|entry| entry.history_key.clone())
+                .collect();
+            let sources = entries
+                .into_iter()
+                .map(|entry| {
+                    (
+                        entry
+                            .source
+                            .clone()
+                            .expect("selected entries have a source"),
                         entry.title.clone(),
                         entry.filename.clone(),
-                    ))
+                    )
                 })
                 .collect();
-            if sources.len() != selected.len() {
-                return Err(invalid_selection());
-            }
-            (sources, Some(Uuid::new_v4()))
+            let batch = Arc::new(PlaylistHistory {
+                title: review.preview.title.clone(),
+                request: history::HistoryRequest {
+                    url: review.url.to_string(),
+                    options: DownloadOptions {
+                        profile: Some(plan.profile),
+                        ..plan.options.clone()
+                    },
+                    playlist_items: Some(playlist_items),
+                },
+            });
+            (sources, Some(batch))
         } else {
             if !entry_ids.is_empty() {
-                return Err(invalid_selection());
+                return Err(playlist::invalid_selection());
             }
             (
                 vec![(
@@ -469,18 +579,16 @@ impl Downloads {
                 None,
             )
         };
-        if state.jobs.len() + sources.len() > SNAPSHOT_ROWS {
-            return Err(AppError::new(
-                "DOWNLOAD_QUEUE_FULL",
-                "This build can display 256 recent downloads. Finish pending saves and wait for completed entries to expire, or restart after saving.",
-            ));
-        }
+        let playlist_id = playlist_history.as_ref().map(|_| Uuid::new_v4());
+        let mut admitted = Vec::with_capacity(sources.len());
         for (index, (url, title, filename)) in sources.into_iter().enumerate() {
             let mut plan = plan.clone();
             plan.stem = filename.trim_end_matches(".mp4").to_owned();
+            let job_id = Uuid::new_v4();
+            admitted.push(job_id);
             state.jobs.push(Job {
                 view: DownloadJob {
-                    job_id: Uuid::new_v4(),
+                    job_id,
                     title,
                     filename: plan.review_name(),
                     destination: destination.display().to_string(),
@@ -500,13 +608,15 @@ impl Downloads {
                 exported: Vec::new(),
                 updated: Instant::now(),
                 pause_before: index > 0,
+                playlist_history: playlist_history.clone(),
             });
         }
         if !state.worker {
             state.worker = true;
             self.tasks.spawn(self.clone().work());
         }
-        Ok(self.publish(&mut state))
+        self.publish(&mut state);
+        Ok(admitted)
     }
     fn update(&self, id: Uuid, update: impl FnOnce(&mut Job)) {
         let mut state = self.state.lock().unwrap();
@@ -516,7 +626,18 @@ impl Downloads {
             self.publish(&mut state);
         }
     }
+    async fn persist_history(&self, entries: Vec<history::Entry>) {
+        if entries.is_empty() {
+            return;
+        }
+        let history = self.history.clone();
+        let _ = tokio::task::spawn_blocking(move || history.record_many(entries)).await;
+        let mut state = self.state.lock().unwrap();
+        state.history_revision += 1;
+        self.publish(&mut state);
+    }
     async fn work(self: Arc<Self>) {
+        let mut playlist_turn: Option<(Uuid, SourceTurn)> = None;
         loop {
             let (id, url, plan, cancel, playlist_id, pause_before) = {
                 let mut state = self.state.lock().unwrap();
@@ -534,61 +655,100 @@ impl Downloads {
                     j.pause_before,
                 )
             };
+            if playlist_turn
+                .as_ref()
+                .is_some_and(|(batch, _)| Some(*batch) != playlist_id)
+            {
+                playlist_turn = None;
+            }
             let prepared = async {
-                if pause_before {
-                    tokio::select! {
-                        biased;
-                        _ = cancel.cancelled() => return Err(cancelled()),
-                        _ = tokio::time::sleep(playlist::courtesy_delay()) => {}
+                let turn = if let Some((_, turn)) = &playlist_turn {
+                    turn.clone()
+                } else {
+                    let turn = self.source_turn(&cancel).await?;
+                    if let Some(batch) = playlist_id {
+                        playlist_turn = Some((batch, turn.clone()));
                     }
+                    turn
+                };
+                if pause_before && !courtesy_pause(&cancel).await {
+                    return Err(cancelled());
                 }
-                self.acquire(id, url, plan, &cancel, playlist_id.is_some())
+                self.acquire(id, url, plan, &cancel, playlist_id.is_some(), turn)
                     .await
             }
             .await;
-            let stop_playlist = prepared.is_err() || cancel.is_cancelled();
-            match prepared {
-                Ok(result) if !cancel.is_cancelled() => {
-                    let to_save = {
-                        let mut state = self.state.lock().unwrap();
-                        let job = state.jobs.iter_mut().find(|j| j.view.job_id == id).unwrap();
-                        let target = if job.cancel.is_cancelled() {
-                            job.view.status = Cancelled;
-                            None
-                        } else {
-                            job.view.status = Saving;
-                            let result = Arc::new(result);
-                            job.prepared = Some(result.clone());
-                            Some((result, job.destination.clone(), job.directory_id))
-                        };
-                        self.publish(&mut state);
-                        target
-                    };
-                    if let Some((result, destination, directory_id)) = to_save {
-                        self.save(id, result, destination, directory_id).await;
-                    }
-                }
-                outcome => self.update(id, |j| {
-                    if cancel.is_cancelled() {
-                        j.view.status = Cancelled;
-                    } else if let Err(err) = outcome {
-                        j.view.status = Failed;
-                        j.view.error = Some(err.message);
-                    }
-                }),
-            }
-            if stop_playlist && let Some(playlist_id) = playlist_id {
+            let mut entries = Vec::new();
+            let to_save = {
                 let mut state = self.state.lock().unwrap();
-                self.stop_playlist(
-                    &mut state,
-                    playlist_id,
-                    "Playlist stopped before this item.",
-                );
+                let job = state.jobs.iter_mut().find(|j| j.view.job_id == id).unwrap();
+                let target = match prepared {
+                    Ok(result) if !cancel.is_cancelled() => {
+                        job.view.status = Saving;
+                        let result = Arc::new(result);
+                        job.prepared = Some(result.clone());
+                        Some((result, job.destination.clone(), job.directory_id))
+                    }
+                    outcome if job.view.status != Cancelled => {
+                        let (status, history_status, explanation) = match outcome {
+                            Err(error) if !cancel.is_cancelled() => {
+                                (Failed, history::HistoryStatus::Failed, error.message)
+                            }
+                            _ => (
+                                Cancelled,
+                                history::HistoryStatus::Cancelled,
+                                cancelled().message,
+                            ),
+                        };
+                        job.view.status = status;
+                        job.view.error = Some(explanation.clone());
+                        entries.push(job.history_entry(history_status, Some(explanation)));
+                        None
+                    }
+                    // A queued cancellation already recorded this item.
+                    _ => None,
+                };
+                job.updated = Instant::now();
+                if job.view.status == Failed {
+                    state.failures += 1;
+                }
+                if target.is_none()
+                    && let Some(playlist_id) = playlist_id
+                {
+                    self.stop_playlist(
+                        &mut state,
+                        playlist_id,
+                        "Playlist stopped before this item.",
+                        &mut entries,
+                    );
+                }
+                if playlist_id.is_some()
+                    && !state
+                        .jobs
+                        .iter()
+                        .any(|job| job.view.playlist_id == playlist_id && job.view.status == Queued)
+                {
+                    playlist_turn = None;
+                }
                 self.publish(&mut state);
+                target
+            };
+            self.persist_history(entries).await;
+            if let Some((result, destination, directory_id)) = to_save {
+                self.save(id, result, destination, directory_id).await;
             }
             self.expire_later(id);
         }
     }
+    pub(crate) async fn source_turn(&self, cancel: &CancellationToken) -> Result<SourceTurn> {
+        tokio::select! {
+            biased;
+            _ = cancel.cancelled() => Err(cancelled()),
+            _ = self.cancel.cancelled() => Err(closed()),
+            result = self.source.clone().acquire_owned() => result.map(Arc::new).map_err(|_| closed()),
+        }
+    }
+
     async fn acquire(
         self: &Arc<Self>,
         id: Uuid,
@@ -596,12 +756,8 @@ impl Downloads {
         plan: Plan,
         cancel: &CancellationToken,
         batch: bool,
+        permit: SourceTurn,
     ) -> Result<Prepared> {
-        let permit = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(cancelled()),
-            result = self.source.clone().acquire_owned() => result.map_err(|_|closed())?,
-        };
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
@@ -626,6 +782,7 @@ impl Downloads {
         )
         .await?;
         let mut files = Vec::new();
+        let mut missing_extras = BTreeSet::new();
         for (index, section) in plan.sections.iter().enumerate() {
             let task = dir.path().join(index.to_string());
             tokio::fs::create_dir(&task)
@@ -671,22 +828,26 @@ impl Downloads {
                     j.view.status = Processing;
                 }
             });
-            files.extend(
-                outputs::collect(
-                    &self.tools,
-                    &self.supervisor,
-                    &plan,
-                    section,
-                    &task,
-                    dir.clone(),
-                    cancel,
-                )
-                .await?,
-            );
+            let section_files = outputs::collect(
+                &self.tools,
+                &self.supervisor,
+                &plan,
+                section,
+                &task,
+                dir.clone(),
+                cancel,
+            )
+            .await?;
+            missing_extras.extend(outputs::missing_extras(
+                &plan.options,
+                section_files.iter().map(|file| file.suffix.as_str()),
+            ));
+            files.extend(section_files);
         }
         Ok(Prepared {
             _directory: dir,
             files,
+            missing_extras,
         })
     }
 
@@ -737,11 +898,11 @@ impl Downloads {
             .find(|j| j.view.job_id == id)
             .map_or(0, |j| j.exported.len());
         for index in already_saved..result.files.len() {
-            let result = result.clone();
+            let worker_result = result.clone();
             let mp4 = result.files[index].suffix == "mp4";
             let target = target.join(&result.files[index].name);
             let receipt = tokio::task::spawn_blocking(move || {
-                let item = &result.files[index];
+                let item = &worker_result.files[index];
                 export::save_download(&item.path, &item.seal, &target, &item.suffix, || {
                     if target.parent().and_then(|p| destination_id(p).ok()) != Some(directory_id) {
                         return Err(AppError::new(
@@ -776,68 +937,51 @@ impl Downloads {
                     job.exported.push((path, seal));
                 }),
                 Err(err) => {
-                    self.update(id, |job| {
-                        job.view.status = SaveFailed;
-                        job.view.error = Some(err.message);
-                    });
+                    self.finish_save(id, &result, Some(err.message)).await;
                     return;
                 }
             }
         }
-        let record = self
+        self.finish_save(id, &result, None).await;
+    }
+    async fn finish_save(&self, id: Uuid, result: &Prepared, mut error: Option<String>) {
+        let (status, history_status) = if error.is_some() {
+            (SaveFailed, history::HistoryStatus::SaveFailed)
+        } else {
+            (Saved, history::HistoryStatus::Saved)
+        };
+        if !result.missing_extras.is_empty() {
+            let missing = result
+                .missing_extras
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
+            let message =
+                format!("Missing from this download: {missing}. Check Extras in Preview.");
+            error = Some(match error {
+                Some(reason) => format!("{reason} {message}"),
+                None => message,
+            });
+        }
+        let entry = self
             .state
             .lock()
             .unwrap()
             .jobs
             .iter()
             .find(|job| job.view.job_id == id)
-            .map(|job| {
-                (
-                    history::HistoryRecord {
-                        id,
-                        title: job.view.title.clone(),
-                        reuse: Some(history::HistoryRequest {
-                            url: job.url.as_str().to_owned(),
-                            options: DownloadOptions {
-                                profile: Some(job.plan.profile),
-                                ..job.plan.options.clone()
-                            },
-                        }),
-                        saved_at: SystemTime::UNIX_EPOCH
-                            .elapsed()
-                            .unwrap_or_default()
-                            .as_secs(),
-                        filenames: job
-                            .view
-                            .saved_files
-                            .iter()
-                            .map(|file| file.name.clone())
-                            .collect(),
-                    },
-                    job.exported
-                        .iter()
-                        .map(|(path, seal)| history::ExportReceipt {
-                            path: path.clone(),
-                            seal: seal.clone(),
-                        })
-                        .collect(),
-                )
-            });
-        if let Some((record, exports)) = record {
-            let history = self.history.clone();
-            let _ = tokio::task::spawn_blocking(move || history.record(record, exports)).await;
-        }
+            .map(|job| job.history_entry(history_status, error.clone()));
+        self.persist_history(entry.into_iter().collect()).await;
         self.update(id, |job| {
-            job.view.status = Saved;
-            job.prepared = None;
-            job.view.error = None;
+            job.view.status = status;
+            if status == Saved {
+                job.prepared = None;
+            }
+            job.view.error = error;
         });
     }
-    pub fn retry_save(
-        self: &Arc<Self>,
-        job_id: Uuid,
-        destination: PathBuf,
-    ) -> Result<DownloadSnapshot> {
+    pub fn retry_save(self: &Arc<Self>, job_id: Uuid, destination: PathBuf) -> Result<()> {
         let directory_id = destination_id(&destination)?;
         let mut state = self.state.lock().unwrap();
         if state.closing {
@@ -864,74 +1008,80 @@ impl Downloads {
             manager.save(job_id, result, target, directory_id).await;
             manager.expire_later(job_id);
         });
-        Ok(self.publish(&mut state))
+        self.publish(&mut state);
+        Ok(())
     }
-    pub fn cancel(self: &Arc<Self>, job_id: Uuid) -> Result<DownloadSnapshot> {
+    pub fn cancel(self: &Arc<Self>, job_id: Uuid) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        let selected = state
-            .jobs
-            .iter()
-            .find(|j| j.view.job_id == job_id)
-            .ok_or_else(missing)?;
-        if let Some(playlist_id) = selected.view.playlist_id {
-            if self.stop_playlist(
-                &mut state,
-                playlist_id,
-                "Playlist cancelled before this item.",
-            ) {
-                return Ok(self.publish(&mut state));
-            }
-            return Err(AppError::new(
-                "DOWNLOAD_STATE",
-                "This playlist has already finished acquiring media.",
-            ));
+        if state.closing {
+            return Err(closed());
         }
-        let j = state
+        let job = state
             .jobs
             .iter_mut()
             .find(|j| j.view.job_id == job_id)
             .ok_or_else(missing)?;
-        match j.view.status {
-            Queued => {
-                j.cancel.cancel();
-                j.view.status = Cancelled;
-                self.expire_later(job_id);
-            }
-            Downloading | Processing | Cancelling => {
-                j.cancel.cancel();
-                j.view.status = Cancelling;
-            }
-            _ => {
-                return Err(AppError::new(
-                    "DOWNLOAD_STATE",
-                    "This download has already finished acquiring media.",
-                ));
-            }
+        let mut entries = Vec::new();
+        let stopped = if let Some(playlist_id) = job.view.playlist_id {
+            self.stop_playlist(
+                &mut state,
+                playlist_id,
+                "Playlist cancelled before this item.",
+                &mut entries,
+            )
+        } else {
+            self.stop_job(job, "Cancelled before the download started.", &mut entries)
+        };
+        if !stopped {
+            return Err(AppError::new(
+                "DOWNLOAD_STATE",
+                "This download has already finished acquiring media.",
+            ));
         }
-        j.updated = Instant::now();
-        Ok(self.publish(&mut state))
+        if !entries.is_empty() {
+            let owner = self.clone();
+            self.tasks.spawn(async move {
+                owner.persist_history(entries).await;
+            });
+        }
+        self.publish(&mut state);
+        Ok(())
     }
-    fn stop_playlist(self: &Arc<Self>, state: &mut State, playlist_id: Uuid, note: &str) -> bool {
+    fn stop_playlist(
+        self: &Arc<Self>,
+        state: &mut State,
+        playlist_id: Uuid,
+        note: &str,
+        entries: &mut Vec<history::Entry>,
+    ) -> bool {
         let mut stopped = false;
         for job in state
             .jobs
             .iter_mut()
             .filter(|job| job.view.playlist_id == Some(playlist_id))
         {
-            match job.view.status {
-                Queued => {
-                    job.view.status = Cancelled;
-                    job.view.error = Some(note.into());
-                    self.expire_later(job.view.job_id);
-                }
-                Downloading | Processing | Cancelling => job.view.status = Cancelling,
-                _ => continue,
-            }
-            job.updated = Instant::now();
-            job.cancel.cancel();
-            stopped = true;
+            stopped |= self.stop_job(job, note, entries);
         }
         stopped
+    }
+    fn stop_job(
+        self: &Arc<Self>,
+        job: &mut Job,
+        note: &str,
+        entries: &mut Vec<history::Entry>,
+    ) -> bool {
+        match job.view.status {
+            Queued => {
+                entries.push(job.cancel_before_start(note));
+                self.expire_later(job.view.job_id);
+                return true;
+            }
+            Downloading | Processing | Cancelling => job.view.status = Cancelling,
+            _ => return false,
+        }
+        job.updated = Instant::now();
+        job.cancel.cancel();
+        true
     }
     pub fn exported_path(&self, job_id: Uuid) -> Result<PathBuf> {
         self.exported_file(job_id, 0)
@@ -992,12 +1142,19 @@ impl Downloads {
         });
     }
     pub async fn shutdown(&self) -> Result<()> {
-        {
+        let entries = {
             let mut state = self.state.lock().unwrap();
             state.closing = true;
             self.cancel.cancel();
             self.tasks.close();
-        }
+            state
+                .jobs
+                .iter_mut()
+                .filter(|job| job.view.status == Queued)
+                .map(|job| job.cancel_before_start("LVOVD closed before the download started."))
+                .collect()
+        };
+        self.persist_history(entries).await;
         self.supervisor.shutdown().await?;
         tokio::time::timeout(Duration::from_secs(5),self.tasks.wait()).await.map_err(|_| AppError::new("DOWNLOAD_CLOSING","Waiting for the download worker or destination write to finish. Try closing again."))?;
         {

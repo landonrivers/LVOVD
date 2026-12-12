@@ -19,7 +19,7 @@
     else { current = value; revision++; }
     const jobs = value.jobs.map(job => { const failure = job.failure?.workspaceFailure || job.failure; return { ...job, workspaceId: job.sourceId, message: job.failure?.message, failure: failure && { ...failure, explanation: failure.explanation || job.failure.message } }; });
     return { id: value.workbenchId, revision, connectionEpoch: connection, limits: { maxEntries: 20 }, jobs,
-      intakeFailure: value.intakeFailure, importing: value.importing, editorAcquisitionId: value.editorAcquisitionId,
+      intakeFailure: value.intakeFailure, importing: value.importing, editorAcquisitionId: value.editorAcquisitionId, playlistIntake: value.playlistIntake,
       removedCleanup: value.cleanup.map(id => ({ workspaceId: id, name: 'Removed file', status: value.failedCleanup.includes(id) ? 'failed' : 'pending', message: value.failedCleanup.includes(id) ? 'Retry temporary-file cleanup.' : 'Waiting for active resources to close.' })),
       workspaces: value.sources.map(source => {
         const id = source.assetId, preview = value.previews.find(p => p.sourceAssetId === id), waveform = value.waveforms.find(p => p.sourceAssetId === id);
@@ -48,7 +48,12 @@
           conversion: { status: job?.status || (result ? 'ready' : 'idle'), percent, message,
             failure: job?.failure, output, cleanupPending: value.failedCleanup.includes(id) },
           outputCleanup: { blocked: value.failedCleanup.includes(id) } };
-      }) };
+      }).concat((value.playlistIntake?.pending || []).map(item => ({
+        id: item.id, sourceAssetId: null, source: { name: item.title, size: null, origin: 'url' },
+        status: item.acquiring ? 'acquiring' : 'waiting', intakePending: true,
+        message: item.acquiring ? 'Acquiring source video…' : 'Waiting to add this playlist video.',
+        editor: { eligible: false }, playback: null
+      }))) };
   }
   const scoped = sourceId => {
     if (!active) throw new Error('Local Media is not connected. Reopen the application.');
@@ -144,6 +149,11 @@
       const epoch = connection;
       const result = await native.call('edit_download_source', { request });
       return { sourceId: result.sourceId, collection: projection(result.snapshot, epoch) };
+    },
+    async importDownloadPlaylist(request) {
+      const epoch = connection;
+      const result = await native.call('import_playlist', { request });
+      return result.discarded ? null : projection(result, epoch);
     },
     async editSavedVideo(request) {
       const epoch = connection;

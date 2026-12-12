@@ -18,6 +18,71 @@ fn reviewed_options_fixture() -> DownloadPreview {
     .0
 }
 
+#[test]
+fn caption_selection_preserves_creator_priority_and_explicit_language_choices() {
+    let mut preview = reviewed_options_fixture();
+    preview
+        .choices
+        .auto_languages
+        .extend(["en-orig".into(), "fr-orig".into()]);
+    let selected = |preview: &DownloadPreview, mode: &str, languages: &str| {
+        let plan = serde_json::from_value::<DownloadOptions>(serde_json::json!({
+            "subtitles":{"mode":mode,"languages":languages}
+        }))
+        .unwrap()
+        .plan(preview)
+        .unwrap();
+        let args = plan.provider_args(&plan.sections[0]);
+        assert_eq!(plan.options.subtitles.unwrap().languages, languages);
+        args.windows(2)
+            .find(|pair| pair[0] == "--sub-langs")
+            .unwrap()[1]
+            .clone()
+    };
+    assert_eq!(selected(&preview, "both", "fr,en"), "fr,en-orig");
+    assert_eq!(selected(&preview, "auto", "fr,en"), "fr-orig,en-orig");
+    assert_eq!(selected(&preview, "manual", "fr,en"), "fr,en");
+    for codes in [
+        "en-orig",
+        "en,en-orig",
+        "en.*",
+        "all,-en",
+        "en,-en-orig",
+        "de",
+    ] {
+        assert_eq!(selected(&preview, "auto", codes), codes);
+    }
+    preview.source = "Generic".into();
+    assert_eq!(selected(&preview, "auto", "en"), "en");
+}
+
+#[test]
+fn companion_checks_distinguish_language_codes_from_provider_expressions() {
+    let check = |languages: &str, files: &[&str]| {
+        let options = serde_json::from_value::<DownloadOptions>(serde_json::json!({
+            "metadata":true, "thumbnail":true,
+            "subtitles":{"mode":"both","languages":languages}
+        }))
+        .unwrap();
+        outputs::missing_extras(&options, files.iter().copied())
+    };
+    assert_eq!(
+        check("en, fr", &["mp4", "en.srt"]),
+        BTreeSet::from([
+            "metadata".into(),
+            "thumbnail".into(),
+            "captions (fr)".into()
+        ])
+    );
+    for expression in ["all,-live_chat", "en.*", "en-US"] {
+        assert!(check(expression, &["info.json", "en-US.srt", "jpg"]).is_empty());
+    }
+    assert_eq!(
+        check("en.*", &["info.json", "jpg"]),
+        BTreeSet::from(["captions".into()])
+    );
+}
+
 #[tokio::test]
 async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
     let root = tempfile::tempdir().unwrap();
@@ -49,6 +114,7 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
     let result = Arc::new(Prepared {
         _directory: prepared,
         files,
+        missing_extras: BTreeSet::from(["captions (fr)".into()]),
     });
     let preview = reviewed_options_fixture();
     let job_id = Uuid::new_v4();
@@ -67,7 +133,12 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
             playlist_id: None,
         },
         url: provider::validate_url("https://example.invalid/fixture").unwrap(),
-        plan: DownloadOptions::default().plan(&preview).unwrap(),
+        plan: serde_json::from_value::<DownloadOptions>(serde_json::json!({
+            "metadata":true, "subtitles":{"mode":"manual","languages":"fr"}
+        }))
+        .unwrap()
+        .plan(&preview)
+        .unwrap(),
         destination: first.path().into(),
         directory_id,
         cancel: CancellationToken::new(),
@@ -75,12 +146,21 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         exported: vec![],
         updated: Instant::now(),
         pause_before: false,
+        playlist_history: None,
     });
     owner
         .save(job_id, result, first.path().into(), directory_id)
         .await;
     assert_eq!(owner.snapshot().jobs[0].status, SaveFailed);
-    assert!(!history_path.exists());
+    let failed_history = serde_json::to_value(owner.history_page(20).unwrap()).unwrap();
+    assert_eq!(
+        failed_history["records"][0]["outcomes"][0]["status"],
+        "saveFailed"
+    );
+    assert_eq!(
+        failed_history["records"][0]["accessibleFiles"],
+        serde_json::json!([0])
+    );
     assert_eq!(
         owner.exported_file(job_id, 0).unwrap(),
         first.path().join("Fixture.mp4")
@@ -89,12 +169,16 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
     std::fs::write(second.path().join("Fixture.info.json"), "existing").unwrap();
     let mut rx = owner.subscribe();
     owner.retry_save(job_id, second.path().into()).unwrap();
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        rx.wait_for(|s| s.jobs[0].status == Saved),
-    )
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = *rx.borrow_and_update();
+            if owner.page(0).jobs[0].status == Saved {
+                break;
+            }
+            rx.changed().await.unwrap();
+        }
+    })
     .await
-    .unwrap()
     .unwrap();
     assert_eq!(
         owner.exported_file(job_id, 1).unwrap(),
@@ -131,7 +215,11 @@ async fn interrupted_companion_save_resumes_at_first_unpublished_file() {
         record["filenames"],
         serde_json::json!(["Fixture.mp4", "Fixture (1).info.json"])
     );
-    assert!(history.to_string().find("example.invalid").is_none());
+    assert_eq!(record["reuse"]["url"], "https://example.invalid/fixture");
+    assert_eq!(record["outcomes"][0]["status"], "saved");
+    let warning = snapshot.jobs[0].error.as_deref().unwrap();
+    assert!(warning.contains("captions (fr)"));
+    assert_eq!(record["outcomes"][0]["explanation"], warning);
     assert_eq!(record["accessibleFiles"], serde_json::json!([0, 1]));
     assert!(record.get("exports").is_none());
     assert_eq!(restarted.history_export(job_id, 0).unwrap(), video.path);
@@ -358,8 +446,7 @@ async fn editor_source_requires_current_video_choices_and_waits_for_the_shared_s
     }
     let slot = manager.source.clone().acquire_owned().await.unwrap();
     let cancel = CancellationToken::new();
-    let staging = tempfile::tempdir().unwrap();
-    let import = manager.acquire_editor(&acquisition, staging.path(), 4096, &cancel);
+    let import = manager.source_turn(&cancel);
     tokio::pin!(import);
     assert!(
         tokio::time::timeout(Duration::from_millis(25), &mut import)
@@ -368,7 +455,6 @@ async fn editor_source_requires_current_video_choices_and_waits_for_the_shared_s
     );
     cancel.cancel();
     assert_eq!(import.await.unwrap_err().code, "CANCELLED");
-    assert_eq!(std::fs::read_dir(staging.path()).unwrap().count(), 0);
     assert!(manager.snapshot().jobs.is_empty());
     drop(slot);
     manager.shutdown().await.unwrap();
@@ -498,7 +584,7 @@ async fn download_audio_outputs_start_from_compressed_source_and_use_released_en
 }
 
 #[tokio::test]
-async fn concurrent_admission_is_bounded_and_keeps_active_receipts_and_unsaved_jobs() {
+async fn paged_admission_retains_large_queues_and_scopes_cancellation_by_id() {
     let root = tempfile::tempdir().unwrap();
     let manager = Downloads::new(root.path(), Tools::bundled(root.path())).unwrap();
     let url = provider::validate_url("https://example.org/fixture").unwrap();
@@ -514,23 +600,20 @@ async fn concurrent_admission_is_bounded_and_keeps_active_receipts_and_unsaved_j
         time: Instant::now(),
     });
     let permit = manager.source.clone().acquire_owned().await.unwrap();
-    for _ in 0..SNAPSHOT_ROWS {
-        manager.enqueue(id, root.path().to_owned()).unwrap();
-    }
-    let before = manager.snapshot();
-    assert!(matches!(
-        manager.enqueue(id, root.path().to_owned()),
-        Err(AppError {
-            code: "DOWNLOAD_QUEUE_FULL",
-            ..
-        })
-    ));
-    let after = manager.snapshot();
-    assert_eq!(before.revision, after.revision);
-    assert_eq!(before.jobs[0].job_id, after.jobs[0].job_id);
-    let cancelled = manager.cancel(before.jobs[0].job_id).unwrap();
-    assert_eq!(cancelled.jobs[0].status, Cancelled);
-    assert!(cancelled.jobs[1..].iter().all(|j| j.status == Queued));
+    let admitted: Vec<_> = (0..261)
+        .map(|_| manager.enqueue(id, root.path().to_owned()).unwrap()[0])
+        .collect();
+    let first = manager.page(0);
+    let last = manager.page(usize::MAX);
+    assert_eq!(first.total, admitted.len());
+    assert_eq!(first.jobs.len(), QUEUE_PAGE_SIZE);
+    assert_eq!(first.jobs[0].job_id, admitted[0]);
+    assert_eq!(last.page, 13);
+    assert_eq!(last.jobs.len(), 1);
+    assert_eq!(last.jobs[0].job_id, admitted[260]);
+    manager.cancel(last.jobs[0].job_id).unwrap();
+    assert_eq!(manager.page(13).jobs[0].status, Cancelled);
+    assert_eq!(manager.page(0).jobs[0].status, Queued);
     manager.shutdown().await.unwrap();
     drop(permit);
 }
