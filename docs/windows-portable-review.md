@@ -15,7 +15,7 @@ Use PowerShell 7 on a Windows x64 workstation with Git, Node 24, the repository 
 
 The ZIP, hash and direct-launch receipt are under `outputs/windows-portable`. The smoke test checks every included file, opens the extracted program with a system-only PATH from another working directory, confirms that its window opens and that its process tree has zero TCP listeners, then closes the window normally. Actions builds the release from a fresh checkout of the tested revision. The routine `-Smoke` check also drives the release window through Windows accessibility, previews and downloads a synthetic HTTP fixture, inspects the saved streams with the packaged FFprobe, and fully decodes the saved audio and video with the packaged FFmpeg. The fixture server runs in the test harness.
 
-For a review ZIP, apply the `build-windows-zip` label to a staging PR. Ready staging PRs that change Windows packaging inputs receive the same ZIP smoke test automatically. A ready promotion PR from `staging/v3-desktop` to `master` runs `-Download` for extended packaged acceptance and runs all four native playback gates. Use `./scripts/test-windows-portable.ps1 -Download` locally to exercise those scenarios earlier.
+For a review ZIP, apply the `build-windows-zip` label to a staging PR. Ready staging PRs that change Windows packaging inputs receive the same ZIP smoke test automatically. A ready promotion PR from `staging/v3-desktop` to `master` runs `-Download` for extended packaged acceptance and runs all four native playback gates. The automated download tests use the isolated runner's Downloads folder.
 
 ## What goes into the ZIP
 

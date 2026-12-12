@@ -20,7 +20,8 @@
       const width = Math.max(1, canvas.clientWidth), height = Math.max(1, canvas.clientHeight), ratio = root.devicePixelRatio || 1;
       canvas.width = Math.round(width * ratio); canvas.height = Math.round(height * ratio);
       const context = canvas.getContext('2d'); context.scale(ratio, ratio); context.clearRect(0, 0, width, height);
-      context.strokeStyle = '#baa0ef'; context.lineWidth = Math.max(1, width / Math.max(1, peaks.length) * 0.7);
+      context.strokeStyle = root.getComputedStyle(canvas).getPropertyValue('--waveform-stroke').trim() || '#baa0ef';
+      context.lineWidth = Math.max(1, width / Math.max(1, peaks.length) * 0.7);
       context.beginPath(); peaks.forEach(([min, max], index) => { const x = (index + 0.5) / peaks.length * width;
         context.moveTo(x, height / 2 - max * height * 0.44); context.lineTo(x, height / 2 - min * height * 0.44); }); context.stroke();
     }

@@ -5,6 +5,7 @@ use crate::{
     analysis::{Analysis, Kind},
     assets::{Asset, Assets, Source},
     capabilities::CapabilityDiscovery,
+    downloads::{Downloads, EditorAcquisition, SavedVideo, courtesy_pause},
     media::{Library, Reader},
     process::CancellationToken,
     processing_operation::{Admission, Processing, Published, ReviewRequest},
@@ -38,14 +39,21 @@ struct Workbench {
     id: Uuid,
     revision: u64,
     sources: Vec<Source>,
+    saved: std::collections::HashMap<Uuid, SavedResult>,
     retired: Vec<Retired>,
-    intake_slots: usize,
     intake_failure: Option<AppError>,
     intake_cancel: Option<CancellationToken>,
+    editor_acquisition_id: Option<Uuid>,
+    playlist_intake: Option<PlaylistIntake>,
     discarded: bool,
     cancel: CancellationToken,
     touched: Instant,
     admission_epoch: Arc<AtomicU64>,
+}
+struct SavedResult {
+    result_id: Uuid,
+    path: PathBuf,
+    seal: crate::owned_file::Seal,
 }
 #[derive(Default)]
 struct Registry {
@@ -76,11 +84,14 @@ pub struct Snapshot {
     pub queue_revision: u64,
     pub discarded: bool,
     pub importing: bool,
+    pub editor_acquisition_id: Option<Uuid>,
+    pub playlist_intake: Option<PlaylistIntake>,
     pub intake_failure: Option<AppError>,
     pub sources: Vec<Source>,
     pub cleanup: Vec<Uuid>,
     pub jobs: Vec<Job>,
     pub results: Vec<Published>,
+    pub saved_results: std::collections::BTreeMap<Uuid, String>,
     pub previews: Vec<crate::analysis::State>,
     pub waveforms: Vec<crate::analysis::State>,
     pub failed_cleanup: Vec<Uuid>,
@@ -92,6 +103,30 @@ pub struct Snapshot {
 pub struct Intake {
     pub sources: Vec<Source>,
     pub failure: Option<AppError>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PlaylistIntake {
+    pub added: usize,
+    pub total: usize,
+    pub pending: Vec<PendingPlaylistItem>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct PendingPlaylistItem {
+    pub id: Uuid,
+    pub title: String,
+    pub acquiring: bool,
+}
+
+enum IntakeFile {
+    Local(PathBuf),
+    Download {
+        id: Uuid,
+        downloads: Arc<Downloads>,
+        acquisition: Box<EditorAcquisition>,
+    },
+    Saved(SavedVideo),
 }
 
 impl Workbenches {
@@ -138,12 +173,14 @@ impl Workbenches {
                 id,
                 revision: 1,
                 sources: Vec::new(),
+                saved: Default::default(),
                 retired: Vec::new(),
-                intake_slots: 0,
                 intake_failure: None,
                 intake_cancel: None,
+                editor_acquisition_id: None,
+                playlist_intake: None,
                 discarded: false,
-                cancel: CancellationToken::new(),
+                cancel: self.0.assets.cancellation().child_token(),
                 touched: Instant::now(),
                 admission_epoch: Arc::new(AtomicU64::new(0)),
             });
@@ -175,7 +212,9 @@ impl Workbenches {
             revision: entry.revision + self.0.analysis.revision(),
             queue_revision: queue.revision,
             discarded: entry.discarded,
-            importing: entry.intake_slots > 0,
+            importing: entry.intake_cancel.is_some(),
+            editor_acquisition_id: entry.editor_acquisition_id,
+            playlist_intake: entry.playlist_intake.clone(),
             intake_failure: entry.intake_failure.clone(),
             sources: entry.sources.clone(),
             cleanup: entry.retired.iter().map(|entry| entry.id).collect(),
@@ -189,6 +228,9 @@ impl Workbenches {
                 .iter()
                 .filter_map(|source| self.0.processing.latest(source.asset_id))
                 .collect(),
+            saved_results: entry.saved.values().filter_map(|saved| {
+                Some((saved.result_id, saved.path.file_name()?.to_string_lossy().into_owned()))
+            }).collect(),
             previews: entry.sources.iter().map(|s| self.0.analysis.state(s.asset_id, Kind::Preview)).collect(),
             waveforms: entry.sources.iter().map(|s| self.0.analysis.state(s.asset_id, Kind::Waveform)).collect(),
             failed_cleanup: entry.retired.iter().filter(|r| r.failed).map(|r| r.id)
@@ -237,29 +279,130 @@ impl Workbenches {
     /// Only native picker/drop code supplies paths. A disconnected caller does
     /// not abandon the batch: its collection receives the eventual owned state.
     pub async fn import(&self, id: Uuid, paths: Vec<PathBuf>) -> Result<Intake> {
+        self.start_intake(
+            id,
+            paths.into_iter().map(IntakeFile::Local).collect(),
+            None,
+            false,
+        )
+        .await
+    }
+
+    pub async fn edit_download_source(
+        &self,
+        id: Uuid,
+        operation_id: Uuid,
+        downloads: Arc<Downloads>,
+        acquisition: EditorAcquisition,
+    ) -> Result<(Uuid, Snapshot)> {
+        self.edit_intake(
+            id,
+            IntakeFile::Download {
+                id: Uuid::new_v4(),
+                downloads,
+                acquisition: Box::new(acquisition),
+            },
+            Some(operation_id),
+        )
+        .await
+    }
+
+    pub async fn edit_saved_video(&self, id: Uuid, video: SavedVideo) -> Result<(Uuid, Snapshot)> {
+        self.edit_intake(id, IntakeFile::Saved(video), None).await
+    }
+
+    pub async fn import_playlist(
+        &self,
+        id: Uuid,
+        operation_id: Uuid,
+        downloads: Arc<Downloads>,
+        acquisitions: Vec<EditorAcquisition>,
+    ) -> Result<Snapshot> {
+        let files = acquisitions
+            .into_iter()
+            .map(|entry| IntakeFile::Download {
+                id: Uuid::new_v4(),
+                downloads: downloads.clone(),
+                acquisition: Box::new(entry),
+            })
+            .collect();
+        self.start_intake(id, files, Some(operation_id), true)
+            .await?;
+        self.snapshot(id)
+    }
+
+    async fn edit_intake(
+        &self,
+        id: Uuid,
+        file: IntakeFile,
+        operation_id: Option<Uuid>,
+    ) -> Result<(Uuid, Snapshot)> {
+        let intake = self
+            .start_intake(id, vec![file], operation_id, false)
+            .await?;
+        if let Some(error) = intake.failure {
+            return Err(error);
+        }
+        let source_id = intake.sources.first().ok_or_else(gone)?.asset_id;
+        let snapshot = self.snapshot(id)?;
+        if snapshot.discarded
+            || !snapshot
+                .sources
+                .iter()
+                .any(|source| source.asset_id == source_id)
+        {
+            return Err(gone());
+        }
+        Ok((source_id, snapshot))
+    }
+
+    async fn start_intake(
+        &self,
+        id: Uuid,
+        files: Vec<IntakeFile>,
+        operation_id: Option<Uuid>,
+        playlist: bool,
+    ) -> Result<Intake> {
         let (send, receive) = tokio::sync::oneshot::channel();
         {
             let mut registry = self.0.registry.lock().unwrap();
             let entry = active(&mut registry, id)?;
-            if paths.is_empty() || paths.len() > MAX_FILES {
+            if files.is_empty() || files.len() > MAX_FILES {
                 return Err(AppError::new(
                     "INTAKE_LIMIT",
                     "Choose between one and twenty files.",
                 ));
             }
-            if entry.intake_slots != 0 {
+            if entry.intake_cancel.is_some() {
                 return Err(AppError::new(
                     "INTAKE_BUSY",
                     "Wait for this workbench's import to finish.",
                 ));
             }
-            if entry.sources.len() + entry.retired.len() + paths.len() > MAX_FILES {
+            if entry.sources.len() + entry.retired.len() + files.len() > MAX_FILES {
                 return Err(AppError::new(
                     "WORKBENCH_FULL",
                     "Remove files and finish cleanup before adding more. A workbench holds twenty files.",
                 ));
             }
-            entry.intake_slots = paths.len();
+            entry.editor_acquisition_id = operation_id;
+            entry.playlist_intake = playlist.then(|| PlaylistIntake {
+                added: 0,
+                total: files.len(),
+                pending: files
+                    .iter()
+                    .filter_map(|file| match file {
+                        IntakeFile::Download {
+                            id, acquisition, ..
+                        } => Some(PendingPlaylistItem {
+                            id: *id,
+                            title: acquisition.title.clone(),
+                            acquiring: false,
+                        }),
+                        _ => None,
+                    })
+                    .collect(),
+            });
             entry.intake_failure = None;
             entry.revision += 1;
             entry.touched = Instant::now();
@@ -267,7 +410,7 @@ impl Workbenches {
             entry.intake_cancel = Some(cancel.clone());
             let owner = self.clone();
             self.0.tasks.spawn(async move {
-                let result = owner.import_owned(id, paths, cancel).await;
+                let result = owner.import_owned(id, files, cancel, playlist).await;
                 let _ = send.send(result);
             });
         }
@@ -281,8 +424,9 @@ impl Workbenches {
     async fn import_owned(
         &self,
         id: Uuid,
-        paths: Vec<PathBuf>,
+        files: Vec<IntakeFile>,
         cancel: CancellationToken,
+        playlist: bool,
     ) -> Result<Intake> {
         let mut result = Intake {
             sources: Vec::new(),
@@ -296,21 +440,78 @@ impl Workbenches {
         if admission.is_none() {
             result.failure = Some(cancelled());
         }
-        for path in paths {
-            if result.failure.is_some() {
+        let mut source_turn = None;
+        for (index, file) in files.into_iter().enumerate() {
+            if result.failure.is_some() || cancel.is_cancelled() {
+                result.failure.get_or_insert_with(cancelled);
                 break;
             }
-            let imported = self
-                .0
-                .assets
-                .import_cancellable(&path, &self.0.ffprobe, &cancel)
-                .await;
+            if playlist && index > 0 && !courtesy_pause(&cancel).await {
+                result.failure = Some(cancelled());
+                break;
+            }
+            let imported = match file {
+                IntakeFile::Local(path) => {
+                    self.0
+                        .assets
+                        .import_cancellable(&path, &self.0.ffprobe, &cancel)
+                        .await
+                }
+                IntakeFile::Download {
+                    id: source_id,
+                    downloads,
+                    acquisition,
+                } => {
+                    async {
+                        if source_turn.is_none() {
+                            source_turn = Some(downloads.source_turn(&cancel).await?);
+                        }
+                        if playlist {
+                            let mut registry = self.0.registry.lock().unwrap();
+                            let entry = registry
+                                .entries
+                                .iter_mut()
+                                .find(|entry| entry.id == id)
+                                .unwrap();
+                            let pending = &mut entry.playlist_intake.as_mut().unwrap().pending;
+                            let item = pending
+                                .iter_mut()
+                                .find(|item| item.id == source_id)
+                                .ok_or_else(cancelled)?;
+                            item.acquiring = true;
+                            entry.revision += 1;
+                        }
+                        self.0
+                            .assets
+                            .acquire_source(
+                                &downloads,
+                                source_id,
+                                &acquisition,
+                                &self.0.ffprobe,
+                                &cancel,
+                                source_turn.as_ref().unwrap().clone(),
+                            )
+                            .await
+                    }
+                    .await
+                }
+                IntakeFile::Saved(video) => {
+                    self.0
+                        .assets
+                        .import_saved_video(video, &self.0.ffprobe, &cancel)
+                        .await
+                }
+            };
             let mut registry = self.0.registry.lock().unwrap();
             // An importing collection is retained even after discard.
             let entry = registry.entries.iter_mut().find(|e| e.id == id).unwrap();
             match imported {
                 Ok(source) if !entry.discarded && !cancel.is_cancelled() => {
                     result.sources.push(source.clone());
+                    if let Some(progress) = &mut entry.playlist_intake {
+                        progress.added += 1;
+                        progress.pending.retain(|item| item.id != source.asset_id);
+                    }
                     entry.sources.push(source);
                 }
                 Ok(source) => {
@@ -333,21 +534,33 @@ impl Workbenches {
                     result.failure = Some(error);
                 }
             }
-            entry.intake_slots -= 1;
             entry.revision += 1;
         }
         let mut registry = self.0.registry.lock().unwrap();
         let entry = registry.entries.iter_mut().find(|e| e.id == id).unwrap();
-        entry.intake_slots = 0;
         entry.intake_cancel = None;
-        entry.intake_failure = result.failure.clone();
+        entry.editor_acquisition_id = None;
+        if let Some(progress) = &mut entry.playlist_intake {
+            progress.pending.clear();
+        }
+        if entry.intake_failure.is_none() {
+            entry.intake_failure = result.failure.clone();
+        }
         entry.revision += 1;
         Ok(result)
     }
     pub fn cancel_intake(&self, id: Uuid) -> Result<()> {
+        self.cancel_intake_operation(id, None)
+    }
+    pub fn cancel_edit_download_source(&self, id: Uuid, operation_id: Uuid) -> Result<()> {
+        self.cancel_intake_operation(id, Some(operation_id))
+    }
+    fn cancel_intake_operation(&self, id: Uuid, operation: Option<Uuid>) -> Result<()> {
         let mut registry = self.0.registry.lock().unwrap();
         let entry = active(&mut registry, id)?;
-        if let Some(cancel) = &entry.intake_cancel {
+        if entry.editor_acquisition_id == operation
+            && let Some(cancel) = &entry.intake_cancel
+        {
             cancel.cancel();
         }
         Ok(())
@@ -448,6 +661,7 @@ impl Workbenches {
         Ok(self.snapshot_locked(entry))
     }
     fn retire(&self, entry: &mut Workbench, id: Uuid) {
+        entry.saved.remove(&id);
         let lease = self.0.assets.lease(id).ok();
         let _ = self.0.assets.remove(id);
         self.0.analysis.retire(id);
@@ -467,6 +681,17 @@ impl Workbenches {
             entry.sources.remove(index);
             self.retire(entry, source);
             entry.revision += 1;
+        } else if let Some(progress) = &mut entry.playlist_intake
+            && progress.pending.iter().any(|item| item.id == source)
+            && let Some(cancel) = &entry.intake_cancel
+        {
+            progress.pending.clear();
+            entry.intake_failure = Some(AppError::new(
+                "CANCELLED",
+                "Playlist import stopped after an importing file was removed.",
+            ));
+            entry.revision += 1;
+            cancel.cancel();
         } else if !entry.retired.iter().any(|e| e.id == source) {
             return Err(AppError::new(
                 "WORKBENCH_SOURCE",
@@ -549,14 +774,14 @@ impl Workbenches {
         }
         registry
             .entries
-            .retain(|e| !(e.discarded && e.intake_slots == 0 && e.retired.is_empty()));
+            .retain(|e| !(e.discarded && e.intake_cancel.is_none() && e.retired.is_empty()));
         result.and(analysis_result)
     }
     pub fn expire(&self) {
         let mut registry = self.0.registry.lock().unwrap();
         let jobs = self.0.queue.snapshot().jobs;
         for entry in &mut registry.entries {
-            let busy = entry.intake_slots > 0
+            let busy = entry.intake_cancel.is_some()
                 || jobs.iter().any(|j| {
                     matches!(
                         j.status,
@@ -706,6 +931,17 @@ impl Workbenches {
         self.member(id, lease.descriptor().source_id)?;
         Ok(lease)
     }
+    pub fn batch_result(
+        &self,
+        id: Uuid,
+        result: Uuid,
+    ) -> Result<crate::processing_operation::OutputLease> {
+        let lease = self.result(id, result)?;
+        self.0
+            .queue
+            .check_batch_result(lease.descriptor().source_id, result)?;
+        Ok(lease)
+    }
     /// The dialog and file copy may outlive selection or publication. A held
     /// lease preserves bytes, but only current membership authorizes saving.
     pub fn save_result(
@@ -714,10 +950,43 @@ impl Workbenches {
         result: crate::processing_operation::OutputLease,
         destination: &std::path::Path,
     ) -> Result<PathBuf> {
+        self.save_current_result(id, result, destination, None, false)
+    }
+    pub fn save_result_to_folder(
+        &self,
+        id: Uuid,
+        result: crate::processing_operation::OutputLease,
+        folder: &std::path::Path,
+        identity: (u64, u64),
+    ) -> Result<PathBuf> {
+        let destination = folder.join(&result.descriptor().filename);
+        self.save_current_result(id, result, &destination, Some(identity), false)
+    }
+    pub fn save_batch_result(
+        &self,
+        id: Uuid,
+        result: crate::processing_operation::OutputLease,
+        folder: &std::path::Path,
+        identity: (u64, u64),
+    ) -> Result<PathBuf> {
+        let destination = folder.join(&result.descriptor().filename);
+        self.save_current_result(id, result, &destination, Some(identity), true)
+    }
+    fn save_current_result(
+        &self,
+        id: Uuid,
+        result: crate::processing_operation::OutputLease,
+        destination: &std::path::Path,
+        folder: Option<(u64, u64)>,
+        batch: bool,
+    ) -> Result<PathBuf> {
         let result_id = result.descriptor().result_id;
         let source_id = result.descriptor().source_id;
-        crate::export::save_copy_checked(result, destination, || {
+        let (path, seal) = crate::export::save_copy_checked(result, destination, folder, || {
             self.result(id, result_id)?;
+            if batch {
+                self.0.queue.check_batch_result(source_id, result_id)?;
+            }
             if self
                 .0
                 .processing
@@ -730,7 +999,92 @@ impl Workbenches {
                 ));
             }
             Ok(())
-        })
+        })?;
+        let mut registry = self.0.registry.lock().unwrap();
+        if let Ok(entry) = active(&mut registry, id)
+            && entry.sources.iter().any(|s| s.asset_id == source_id)
+            && self
+                .0
+                .processing
+                .latest(source_id)
+                .is_some_and(|result| result.result_id == result_id)
+        {
+            entry.saved.insert(
+                source_id,
+                SavedResult {
+                    result_id,
+                    path: path.clone(),
+                    seal,
+                },
+            );
+            entry.revision += 1;
+        }
+        Ok(path)
+    }
+    pub fn saved_result_file(&self, id: Uuid, result_id: Uuid, reveal: bool) -> Result<PathBuf> {
+        let result = self.result(id, result_id)?;
+        let (path, seal) = {
+            let mut registry = self.0.registry.lock().unwrap();
+            let saved = active(&mut registry, id)?
+                .saved
+                .get(&result.descriptor().source_id)
+                .filter(|saved| saved.result_id == result_id)
+                .ok_or_else(|| AppError::new("RESULT_UNSAVED", "Save this result first."))?;
+            (saved.path.clone(), saved.seal.clone())
+        };
+        seal.check(&path).map_err(|_| {
+            AppError::new(
+                "EXPORT_CHANGED",
+                "The saved file was moved, replaced or removed.",
+            )
+        })?;
+        // An unchanged original can carry an arbitrary filename extension.
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !reveal
+            && !matches!(
+                extension.as_str(),
+                "mp4"
+                    | "m4v"
+                    | "mov"
+                    | "mkv"
+                    | "webm"
+                    | "avi"
+                    | "wmv"
+                    | "flv"
+                    | "mpeg"
+                    | "mpg"
+                    | "ts"
+                    | "m2ts"
+                    | "ogv"
+                    | "3gp"
+                    | "3g2"
+                    | "mp3"
+                    | "m4a"
+                    | "mka"
+                    | "aac"
+                    | "flac"
+                    | "opus"
+                    | "ogg"
+                    | "oga"
+                    | "wav"
+                    | "aif"
+                    | "aiff"
+                    | "alac"
+                    | "ac3"
+                    | "weba"
+                    | "m4b"
+            )
+        {
+            return Err(AppError::new(
+                "EXPORT_TYPE",
+                "Use Show in Folder to choose a player for this file type.",
+            ));
+        }
+        Ok(path)
     }
 }
 
