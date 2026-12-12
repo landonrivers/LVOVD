@@ -68,7 +68,10 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y ffmpeg
-          export LVOVD_DESKTOP_FFMPEG="$(command -v ffmpeg)" LVOVD_DESKTOP_FFPROBE="$(command -v ffprobe)" LVOVD_DESKTOP_NODE="$(command -v node)"
+          pwsh -NoProfile -File ./scripts/desktop-provider-tools.ps1
+          export LVOVD_DESKTOP_FFMPEG="$(command -v ffmpeg)" LVOVD_DESKTOP_FFPROBE="$(command -v ffprobe)"
+          export LVOVD_DESKTOP_NODE="$GITHUB_WORKSPACE/outputs/native-tools/tools/node"
+          export LVOVD_DESKTOP_YTDLP="$GITHUB_WORKSPACE/outputs/native-tools/tools/yt-dlp"
           cargo fmt --all -- --check
           cargo test --locked -p lvovd-core -p lvovd-media-ipc --lib
 
