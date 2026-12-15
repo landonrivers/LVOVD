@@ -8,7 +8,11 @@ on:
   workflow_dispatch:
     inputs:
       seed_media:
-        description: Seed pinned media tools on staging/v3-desktop
+        description: Seed Windows and both macOS media caches on staging/v3-desktop
+        type: boolean
+        default: false
+      seed_windows:
+        description: Seed only the Windows media cache on staging/v3-desktop
         type: boolean
         default: false
       windows_zip:

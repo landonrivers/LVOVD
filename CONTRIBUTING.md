@@ -36,7 +36,9 @@ LVOVD has no third-party Node runtime dependencies. Normal startup does not requ
 
 Require `Staging CI` and `Staging ZIP` from GitHub Actions on `staging/v3-desktop`. A skipped ZIP is expected for ordinary changes. Use the local build for quick Windows interface feedback. The staging workflow summary lists the selected checks. Packaging summaries show the cache key, hit or miss, elapsed build time and tested ZIP checksum. Measure ordinary staging duration on the next real PRs; the warm-run target is under five minutes.
 
-For a staging maintenance run, dispatch `verify.yml` at ref `staging/v3-desktop` with `seed_media=true` or `windows_zip=true`. The PR label works while the desktop workflow exists only on staging. Cache misses still build and verify the pinned sources. The release Cargo cache stores dependencies separately from native debug builds.
+For maintenance, dispatch `verify.yml` at ref `staging/v3-desktop`. Choose `seed_windows=true` to restore a missing Windows media cache without running macOS or building a ZIP. Use `seed_media=true` for all three platforms. A requested staging ZIP (`windows_zip=true`) also fills a missing Windows cache, so combining options never schedules a second Windows build. PRs, including labeled builds, only read the shared media cache. The release Cargo cache stores dependencies separately from native debug builds.
+
+Where available, set the repository's Actions cache retention to 30 days and keep the 10 GB storage limit. Longer retention does not restore evicted entries. Prefer a refresh when several packaging changes are expected. Check the next required Staging ZIP job's cache match, media preparation time and total duration against the cold baseline of 20m 32s. The target is under 10 minutes with a warm media cache. Every package still validates the pinned tools, corresponding sources and extracted ZIP.
 
 ## Validation
 
