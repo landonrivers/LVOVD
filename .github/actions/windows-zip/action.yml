@@ -31,7 +31,10 @@ runs:
     - uses: ./.github/actions/media-tools
       if: inputs.directory == '.'
       with:
-        restore-only: 'true'
+        # Only an explicit staging dispatch can seed the shared Windows cache.
+        # The packager still checks the tools and corresponding sources on every run.
+        seed: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging/v3-desktop' }}
+        restore-only: ${{ github.event_name != 'workflow_dispatch' || github.ref != 'refs/heads/staging/v3-desktop' }}
     - uses: Swatinem/rust-cache@49a0bdc70d2e1b713ca9e2869b211fcce03d3c1c # v2
       with:
         shared-key: windows-release-x86_64-pc-windows-msvc-crt-static
